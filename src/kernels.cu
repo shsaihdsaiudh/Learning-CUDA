@@ -1,7 +1,42 @@
+#include <algorithm>
+#include <limits>
+#include <stdexcept>
 #include <vector>
 #include <cuda_fp16.h>
 
 #include "../tester/utils.h"
+
+namespace {
+
+constexpr int kTraceBlockSize = 256;
+
+template <typename T>
+__global__ void traceKernel(const T* input, T* result, size_t diagonal_size,
+                            size_t cols) {
+  __shared__ T partial_sums[kTraceBlockSize];
+
+  const size_t thread_index = blockIdx.x * blockDim.x + threadIdx.x;
+  const size_t stride = static_cast<size_t>(blockDim.x) * gridDim.x;
+  T thread_sum = T(0);
+  for (size_t i = thread_index; i < diagonal_size; i += stride) {
+    thread_sum += input[i * cols + i];
+  }
+  partial_sums[threadIdx.x] = thread_sum;
+  __syncthreads();
+
+  for (int offset = blockDim.x / 2; offset > 0; offset /= 2) {
+    if (threadIdx.x < offset) {
+      partial_sums[threadIdx.x] += partial_sums[threadIdx.x + offset];
+    }
+    __syncthreads();
+  }
+
+  if (threadIdx.x == 0) {
+    atomicAdd(result, partial_sums[0]);
+  }
+}
+
+}  // namespace
 
 /**
  * @brief Computes the trace of a matrix.
@@ -19,8 +54,40 @@
  */
 template <typename T>
 T trace(const std::vector<T>& h_input, size_t rows, size_t cols) {
-  // TODO: Implement the trace function
-  return T(-1);
+  if (rows != 0 && cols > std::numeric_limits<size_t>::max() / rows) {
+    throw std::invalid_argument("matrix dimensions overflow size_t");
+  }
+  if (h_input.size() != rows * cols) {
+    throw std::invalid_argument("input size does not match matrix dimensions");
+  }
+
+  const size_t diagonal_size = std::min(rows, cols);
+  if (diagonal_size == 0) {
+    return T(0);
+  }
+
+  T* d_input = nullptr;
+  T* d_result = nullptr;
+  RUNTIME_CHECK(cudaMalloc(&d_input, h_input.size() * sizeof(T)));
+  RUNTIME_CHECK(cudaMalloc(&d_result, sizeof(T)));
+  RUNTIME_CHECK(cudaMemcpy(d_input, h_input.data(), h_input.size() * sizeof(T),
+                           cudaMemcpyHostToDevice));
+  RUNTIME_CHECK(cudaMemset(d_result, 0, sizeof(T)));
+
+  const size_t required_blocks =
+      (diagonal_size + kTraceBlockSize - 1) / kTraceBlockSize;
+  const int block_count =
+      static_cast<int>(std::min<size_t>(required_blocks, 256));
+  traceKernel<<<block_count, kTraceBlockSize>>>(d_input, d_result,
+                                                diagonal_size, cols);
+  RUNTIME_CHECK(cudaGetLastError());
+
+  T result = T(0);
+  RUNTIME_CHECK(
+      cudaMemcpy(&result, d_result, sizeof(T), cudaMemcpyDeviceToHost));
+  RUNTIME_CHECK(cudaFree(d_result));
+  RUNTIME_CHECK(cudaFree(d_input));
+  return result;
 }
 
 /**
