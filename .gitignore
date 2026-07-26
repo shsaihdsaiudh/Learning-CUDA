@@ -1,0 +1,5 @@
+/build/
+/test_kernels
+/src/*.o
+/.codex-ssh-askpass.cmd
+/.codex_moore_diag.cpp

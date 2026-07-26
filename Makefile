@@ -15,7 +15,11 @@ PLATFORM        ?= nvidia
 PLATFORM_DEFINE ?= -DPLATFORM_NVIDIA
 STUDENT_SUFFIX  := cu
 CFLAGS          := -std=c++17 -O3
+KERNEL_FLAGS    :=
+SHARED_KERNEL_DEP :=
 EXTRA_LIBS     	:= 
+COREX_ROOT      ?= /usr/local/corex
+MUSA_ROOT       ?= /usr/local/musa
 
 # Compiler & Tester object selection based on PLATFORM
 ifeq ($(PLATFORM),nvidia)
@@ -23,33 +27,41 @@ ifeq ($(PLATFORM),nvidia)
     TEST_OBJ    	:= tester/tester_nv.o
 	PLATFORM_DEFINE := -DPLATFORM_NVIDIA
 else ifeq ($(PLATFORM),iluvatar)
-    CC          	:= clang++
+    CC          	:= $(COREX_ROOT)/bin/clang++
 	CFLAGS          := -std=c++17 -O3
     TEST_OBJ    	:= tester/tester_iluvatar.o
 	PLATFORM_DEFINE := -DPLATFORM_ILUVATAR
-	EXTRA_LIBS		:= -lcudart -I/usr/local/corex/include -L/usr/local/corex/lib64 -fPIC
+	KERNEL_FLAGS    := -x ivcore
+	EXTRA_LIBS		:= -I$(COREX_ROOT)/include -L$(COREX_ROOT)/lib64 -Wl,-rpath,$(COREX_ROOT)/lib64 -lcudart -fPIC
 else ifeq ($(PLATFORM),moore)
-    CC          	:= mcc
+    CC          	:= $(MUSA_ROOT)/bin/mcc
 	CFLAGS          := -std=c++11 -O3
     TEST_OBJ    	:= tester/tester_moore.o
 	STUDENT_SUFFIX  := mu
+	SHARED_KERNEL_DEP := src/kernels.cu
 	PLATFORM_DEFINE := -DPLATFORM_MOORE
-	EXTRA_LIBS		:= -I/usr/local/musa/include -L/usr/lib/gcc/x86_64-linux-gnu/11/ -L/usr/local/musa/lib -lmusart
+	KERNEL_FLAGS    := -I$(MUSA_ROOT)/include
+	EXTRA_LIBS		:= -I$(MUSA_ROOT)/include -L$(MUSA_ROOT)/lib -Wl,-rpath,$(MUSA_ROOT)/lib -lmusart
 else ifeq ($(PLATFORM),metax)
     CC          	:= mxcc
     TEST_OBJ    	:= tester/tester_metax.o
 	STUDENT_SUFFIX  := maca
+	SHARED_KERNEL_DEP := src/kernels.cu
 	PLATFORM_DEFINE := -DPLATFORM_METAX
 else
     $(error Unsupported PLATFORM '$(PLATFORM)' (expected: nvidia, iluvatar, moore, metax))
 endif
 
-# Executable name
-TARGET          	:= test_kernels
+# Keep outputs isolated so switching PLATFORM never reuses another vendor's
+# object or executable.
+BUILD_ROOT       ?= build
+BUILD_DIR        := $(BUILD_ROOT)/$(PLATFORM)
+CLEAN_ROOT       := $(abspath $(BUILD_ROOT))
+TARGET          	:= $(BUILD_DIR)/test_kernels
 # Kernel implementation
 STUDENT_SRC     	:= src/kernels.$(STUDENT_SUFFIX) 
-# Compiled student object (auto-generated)
-STUDENT_OBJ  		:= $(addsuffix .o,$(basename $(STUDENT_SRC)))
+# Compiled student object
+STUDENT_OBJ  		:= $(BUILD_DIR)/kernels.o
 # Tester's actual verbose argument (e.g., --verbose, -v)
 TEST_VERBOSE_FLAG 	:= --verbose
 # User-provided verbose mode (true/false; default: false)
@@ -84,10 +96,15 @@ run: $(TARGET)
 	fi
 	./$(TARGET) $(VERBOSE_ARG)
 
-# Clean target: Delete temporary files (executable + src object)
+# Clean target: Delete current and legacy build outputs
 clean:
 	@echo "=== Cleaning temporary files ==="
-	rm -f $(TARGET) $(STUDENT_OBJ)
+	@case "$(CLEAN_ROOT)" in "$(CURDIR)/"*) ;; \
+	  *) echo "Refusing to clean outside the repository: $(CLEAN_ROOT)" >&2; \
+	     exit 2 ;; \
+	esac
+	rm -rf -- "$(CLEAN_ROOT)"
+	rm -f test_kernels src/*.o
 
 # -------------------------------
 # Dependency Rules (Core Logic)
@@ -97,7 +114,9 @@ $(TARGET): $(STUDENT_OBJ) $(TEST_OBJ)
 	@echo "=== Linking executable (student code + test logic) ==="
 	$(CC) $(CFLAGS) $(PLATFORM_DEFINE) -o $@ $^ $(EXTRA_LIBS)
 
-# Generate src object: Compile kernels.cu (triggers template instantiation)
-$(STUDENT_OBJ): $(STUDENT_SRC)
+# The MACA and MUSA entry points include kernels.cu, so list it explicitly to
+# rebuild their objects whenever the shared implementation changes.
+$(STUDENT_OBJ): $(STUDENT_SRC) $(SHARED_KERNEL_DEP)
 	@echo "=== Compiling student code ($(STUDENT_SRC)) ==="
-	$(CC) $(CFLAGS) $(PLATFORM_DEFINE) -c $< -o $@
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) $(PLATFORM_DEFINE) $(KERNEL_FLAGS) -c $< -o $@
