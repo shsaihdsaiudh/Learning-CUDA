@@ -3,3 +3,27 @@
 /src/*.o
 /.codex-ssh-askpass.cmd
 /.codex_moore_diag.cpp
+
+# Throwaway helpers for driving rented GPU boxes. These hardcode instance
+# credentials, so they must stay out of the history.
+/.autodl.py
+/.iluvatar.py
+/.metax.py
+/.moore.py
+/.remote_put.py
+/.remote_run.py
+/.test_summary.py
+
+# Accumulated SSH host keys (created by a redirect to the Windows reserved
+# name `nul`, which is not a usable path here).
+/nul
+
+# Editor / local tooling
+/.idea/
+/.agents/
+
+# Clone of an unrelated upstream repo (CloudAI-X/threejs-skills).
+/threejs-skills/
+
+# Local-only three.js visualisations used while debugging the kernels.
+/viz/
