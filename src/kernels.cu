@@ -43,7 +43,9 @@
 
 namespace {
 
-constexpr int kTraceBlockSize = 256;
+// One block handles one row of the RMSNorm input. A fixed power-of-two block
+// size keeps the in-block tree reduction valid regardless of hidden_dim.
+constexpr int kRmsNormBlockSize = 256;
 #if defined(PLATFORM_METAX)
 constexpr int kDefaultSubwarpSize = 64;
 #else
@@ -61,20 +63,58 @@ constexpr int kHalfAttentionWarpsPerBlock = 8;
 constexpr int kHalfAttentionWarpsPerBlock =
     kDefaultAttentionWarpsPerBlock;
 #endif
-template <typename T>
-__global__ void traceKernel(const T* input, T* result, size_t diagonal_size,
-                            size_t cols) {
-  __shared__ T partial_sums[kTraceBlockSize];
 
-  const size_t thread_index = blockIdx.x * blockDim.x + threadIdx.x;
-  const size_t stride = static_cast<size_t>(blockDim.x) * gridDim.x;
-  T thread_sum = T(0);
-  for (size_t i = thread_index; i < diagonal_size; i += stride) {
-    thread_sum += input[i * cols + i];
+// fp16-safe host<->float conversion helpers, shared by rmsNorm and attention.
+// `static_cast<half>` is not portable across all vendor fp16 headers, so route
+// half through the explicit intrinsics and keep other types as a plain cast.
+template <typename T>
+__device__ __forceinline__ float toFloat(T value) {
+  return static_cast<float>(value);
+}
+
+template <>
+__device__ __forceinline__ float toFloat<half>(half value) {
+  return __half2float(value);
+}
+
+template <typename T>
+__device__ __forceinline__ T fromFloat(float value) {
+  return static_cast<T>(value);
+}
+
+template <>
+__device__ __forceinline__ half fromFloat<half>(float value) {
+  return __float2half_rn(value);
+}
+
+// RMSNorm over the last dimension. Each block owns one row and cooperatively
+// computes the sum of squares, then rescales every element:
+//
+//   mean_square = sum_j input[i, j]^2 / hidden_dim
+//   output[i, j] = input[i, j] * rsqrt(mean_square + eps) * weight[j]
+//
+// All accumulation is performed in float even for the half specialization so
+// the mean-square is not degraded by low-precision summation.
+template <typename T>
+__global__ void rmsNormKernel(const T* __restrict__ input,
+                              const T* __restrict__ weight,
+                              T* __restrict__ output, size_t hidden_dim,
+                              float eps) {
+  __shared__ float partial_sums[kRmsNormBlockSize];
+
+  const size_t row = blockIdx.x;
+  const size_t row_base = row * hidden_dim;
+
+  // Pass 1: each thread accumulates the squares of its strided slice.
+  float thread_sum = 0.0f;
+  for (size_t col = threadIdx.x; col < hidden_dim; col += blockDim.x) {
+    const float value = toFloat(input[row_base + col]);
+    thread_sum = fmaf(value, value, thread_sum);
   }
   partial_sums[threadIdx.x] = thread_sum;
   __syncthreads();
 
+  // In-block tree reduction to obtain the row's total sum of squares.
   for (int offset = blockDim.x / 2; offset > 0; offset /= 2) {
     if (threadIdx.x < offset) {
       partial_sums[threadIdx.x] += partial_sums[threadIdx.x + offset];
@@ -82,8 +122,20 @@ __global__ void traceKernel(const T* input, T* result, size_t diagonal_size,
     __syncthreads();
   }
 
+  // Broadcast the reciprocal RMS scale to every thread via shared memory.
+  __shared__ float inverse_rms;
   if (threadIdx.x == 0) {
-    atomicAdd(result, partial_sums[0]);
+    const float mean_square =
+        partial_sums[0] / static_cast<float>(hidden_dim);
+    inverse_rms = rsqrtf(mean_square + eps);
+  }
+  __syncthreads();
+
+  // Pass 2: rescale each element and apply the per-column weight.
+  for (size_t col = threadIdx.x; col < hidden_dim; col += blockDim.x) {
+    const float value = toFloat(input[row_base + col]);
+    const float scaled = value * inverse_rms * toFloat(weight[col]);
+    output[row_base + col] = fromFloat<T>(scaled);
   }
 }
 
@@ -99,26 +151,28 @@ size_t checkedProduct(std::initializer_list<size_t> dimensions) {
   return product;
 }
 
-template <typename T>
-__device__ __forceinline__ float attentionToFloat(T value) {
-  return static_cast<float>(value);
-}
-
-template <>
-__device__ __forceinline__ float attentionToFloat<half>(half value) {
-  return __half2float(value);
-}
-
-template <typename T>
-__device__ __forceinline__ T attentionFromFloat(float value) {
-  return static_cast<T>(value);
-}
-
-template <>
-__device__ __forceinline__ half attentionFromFloat<half>(float value) {
-  return __float2half_rn(value);
-}
-
+// ---------------------------------------------------------------------------
+// Flash-attention kernel selection
+//
+// Three kernels trade off numerical order against memory efficiency. The
+// launch helpers below pick one per (data type, platform, head_dim):
+//
+//   warpFlashAttentionKernel  - warp-per-row online softmax. Coalesced K/V
+//                               loads + shuffle reductions. Used for `half`
+//                               on every platform (the looser half tolerance
+//                               makes the parallel reduction order safe).
+//   tiledFlashAttentionKernel - warp-per-row, but each lane computes one
+//                               key's dot product in the reference's
+//                               dimension order. Trades coalescing for float
+//                               accuracy. Used for `float` on all platforms
+//                               except the Moore small-row case below.
+//   flashAttentionKernel      - block-per-row, keeps only one row's scores in
+//                               shared memory. Used (a) as the portable
+//                               fallback for uncommon head_dim (not a power of
+//                               two up to 128), and (b) on Moore when the row
+//                               fits the 48KB shared-memory budget, where its
+//                               strict two-pass float order matches the tester.
+// ---------------------------------------------------------------------------
 template <typename T, int kHeadDim, int kWarpsPerBlock, int kSubwarpSize>
 __global__ __launch_bounds__(kSubwarpSize * kWarpsPerBlock) void
 warpFlashAttentionKernel(const T* __restrict__ query,
@@ -154,7 +208,7 @@ warpFlashAttentionKernel(const T* __restrict__ query,
     const int dimension = lane + item * kSubwarpSize;
     query_values[item] =
         dimension < kHeadDim
-            ? attentionToFloat(query[query_base + dimension])
+            ? toFloat(query[query_base + dimension])
             : 0.0f;
     output_values[item] = 0.0f;
   }
@@ -184,7 +238,7 @@ warpFlashAttentionKernel(const T* __restrict__ query,
       const int dimension = lane + item * kSubwarpSize;
       if (dimension < kHeadDim) {
         score = fmaf(query_values[item],
-                     attentionToFloat(key[kv_base + dimension]), score);
+                     toFloat(key[kv_base + dimension]), score);
       }
     }
 #pragma unroll
@@ -220,7 +274,7 @@ warpFlashAttentionKernel(const T* __restrict__ query,
       const int dimension = lane + item * kSubwarpSize;
       if (dimension < kHeadDim) {
         output_values[item] =
-            fmaf(current_weight, attentionToFloat(value[kv_base + dimension]),
+            fmaf(current_weight, toFloat(value[kv_base + dimension]),
                  output_values[item] * previous_scale);
       }
     }
@@ -234,7 +288,7 @@ warpFlashAttentionKernel(const T* __restrict__ query,
     const int dimension = lane + item * kSubwarpSize;
     if (dimension < kHeadDim) {
       output[query_base + dimension] =
-          attentionFromFloat<T>(output_values[item] * inverse_normalizer);
+          fromFloat<T>(output_values[item] * inverse_normalizer);
     }
   }
 }
@@ -275,7 +329,7 @@ tiledFlashAttentionKernel(const T* __restrict__ query,
     const int dimension = lane + item * kSubwarpSize;
     if (dimension < kHeadDim) {
       shared_query[warp][dimension] =
-          attentionToFloat(query[query_base + dimension]);
+          toFloat(query[query_base + dimension]);
     }
   }
 #if defined(PLATFORM_METAX)
@@ -308,7 +362,7 @@ tiledFlashAttentionKernel(const T* __restrict__ query,
 #pragma unroll
       for (int dimension = 0; dimension < kHeadDim; ++dimension) {
         score = fmaf(shared_query[warp][dimension],
-                     attentionToFloat(key[key_base + dimension]), score);
+                     toFloat(key[key_base + dimension]), score);
       }
       score *= score_scale;
     }
@@ -366,7 +420,7 @@ tiledFlashAttentionKernel(const T* __restrict__ query,
               dimension;
           accumulator =
               fmaf(shared_weights[warp][item_key],
-                   attentionToFloat(value[value_index]), accumulator);
+                   toFloat(value[value_index]), accumulator);
         }
         output_values[item] = accumulator;
       }
@@ -381,7 +435,7 @@ tiledFlashAttentionKernel(const T* __restrict__ query,
     const int dimension = lane + item * kSubwarpSize;
     if (dimension < kHeadDim) {
       output[query_base + dimension] =
-          attentionFromFloat<T>(output_values[item] * inverse_normalizer);
+          fromFloat<T>(output_values[item] * inverse_normalizer);
     }
   }
 }
@@ -414,7 +468,7 @@ __global__ void flashAttentionKernel(const T* query, const T* key,
       head_dim;
   for (int dimension = threadIdx.x; dimension < head_dim;
        dimension += blockDim.x) {
-    query_row[dimension] = attentionToFloat(query[query_base + dimension]);
+    query_row[dimension] = toFloat(query[query_base + dimension]);
   }
   if (threadIdx.x == 0) {
     running_max = -INFINITY;
@@ -440,7 +494,7 @@ __global__ void flashAttentionKernel(const T* query, const T* key,
       for (int dimension = 0; dimension < head_dim; ++dimension) {
         dot_product =
             fmaf(query_row[dimension],
-                 attentionToFloat(key[key_base + dimension]), dot_product);
+                 toFloat(key[key_base + dimension]), dot_product);
       }
       const float score = dot_product * score_scale;
       scores[key_index] = score;
@@ -462,6 +516,12 @@ __global__ void flashAttentionKernel(const T* query, const T* key,
   __syncthreads();
 
 #if defined(PLATFORM_MOORE)
+  // Numerical-parity workaround for MUSA. Normalizing each weight *before* the
+  // value accumulation (here) versus scaling the accumulated sum by
+  // 1/normalizer *after* (the #else path below) is algebraically identical and
+  // only differs in float rounding. On Moore the post-scaling form drifted
+  // outside the tester tolerance, so we pre-normalize the weights instead. The
+  // output store below is therefore left unscaled on this platform.
   if (threadIdx.x == 0) {
     for (int key_index = 0; key_index < key_count; ++key_index) {
       scores[key_index] = scores[key_index] / normalizer;
@@ -482,13 +542,13 @@ __global__ void flashAttentionKernel(const T* query, const T* key,
               head_dim +
           dimension;
       weighted_sum = fmaf(scores[key_index],
-                          attentionToFloat(value[value_index]), weighted_sum);
+                          toFloat(value[value_index]), weighted_sum);
     }
 #if defined(PLATFORM_MOORE)
-    output[query_base + dimension] = attentionFromFloat<T>(weighted_sum);
+    output[query_base + dimension] = fromFloat<T>(weighted_sum);
 #else
     output[query_base + dimension] =
-        attentionFromFloat<T>(weighted_sum * inverse_normalizer);
+        fromFloat<T>(weighted_sum * inverse_normalizer);
 #endif
   }
 }
@@ -568,60 +628,66 @@ void launchWarpFlashAttention(const T* query, const T* key, const T* value,
 }  // namespace
 
 /**
- * @brief Computes the trace of a matrix.
+ * @brief Computes RMSNorm over the last dimension of a 2D tensor.
  *
- * The trace of a matrix is defined as the sum of its diagonal elements.
- * This function expects a flattened row-major matrix stored in a
- * std::vector. If the matrix is not square, the trace will sum up
- * elements along the main diagonal up to the smaller of rows or cols.
+ * The input is a row-major matrix with shape [rows, hidden_dim]. For each row
+ * i and column j:
  *
- * @tparam T The numeric type of matrix elements (e.g., float, int).
- * @param h_input A flattened matrix of size rows * cols.
- * @param rows Number of rows in the matrix.
- * @param cols Number of columns in the matrix.
- * @return The trace (sum of diagonal values) of the matrix.
+ *   output[i, j] = input[i, j] * rsqrt(mean(input[i, :]^2) + eps) * weight[j]
+ *
+ * The output vector is preallocated with rows * hidden_dim elements.
+ *
+ * @tparam T Data type of input, weight, and output tensors.
+ * @param[in] h_input Flattened input matrix of shape [rows, hidden_dim].
+ * @param[in] h_weight Per-column scale vector of shape [hidden_dim].
+ * @param[out] h_output Flattened output matrix of shape [rows, hidden_dim].
+ * @param[in] rows Number of rows/tokens.
+ * @param[in] hidden_dim Size of the normalized dimension.
+ * @param[in] eps Numerical stability epsilon.
  */
 template <typename T>
-T trace(const std::vector<T>& h_input, size_t rows, size_t cols) {
-  if (rows != 0 && cols > std::numeric_limits<size_t>::max() / rows) {
-    throw std::invalid_argument("matrix dimensions overflow size_t");
+void rmsNorm(const std::vector<T>& h_input, const std::vector<T>& h_weight,
+             std::vector<T>& h_output, size_t rows, size_t hidden_dim,
+             float eps) {
+  const size_t element_count = checkedProduct({rows, hidden_dim});
+  if (h_input.size() != element_count) {
+    throw std::invalid_argument("input size does not match rmsNorm dimensions");
   }
-  if (h_input.size() != rows * cols) {
-    throw std::invalid_argument("input size does not match matrix dimensions");
-  }
-
-  const size_t diagonal_size = std::min(rows, cols);
-  if (diagonal_size == 0) {
-    return T(0);
+  if (h_weight.size() != hidden_dim) {
+    throw std::invalid_argument("weight size does not match hidden_dim");
   }
 
-  if (h_input.size() >
-      std::numeric_limits<size_t>::max() / sizeof(T) - 1) {
-    throw std::overflow_error("trace allocation size overflows size_t");
+  h_output.resize(element_count);
+  // Nothing to normalize when either dimension is empty. hidden_dim == 0 would
+  // also divide by zero in the kernel, so bail out here.
+  if (element_count == 0 || hidden_dim == 0) {
+    return;
   }
+
+  // input, weight, and output share one device allocation to minimize calls.
+  const size_t buffer_elements = 2 * element_count + hidden_dim;
   T* d_buffer = nullptr;
-  RUNTIME_CHECK(
-      DEVICE_MALLOC(&d_buffer, (h_input.size() + 1) * sizeof(T)));
+  RUNTIME_CHECK(DEVICE_MALLOC(&d_buffer, buffer_elements * sizeof(T)));
   T* const d_input = d_buffer;
-  T* const d_result = d_buffer + h_input.size();
+  T* const d_output = d_input + element_count;
+  T* const d_weight = d_output + element_count;
   RUNTIME_CHECK(DEVICE_MEMCPY(d_input, h_input.data(),
-                              h_input.size() * sizeof(T),
+                              element_count * sizeof(T),
                               DEVICE_MEMCPY_HOST_TO_DEVICE));
-  RUNTIME_CHECK(DEVICE_MEMSET(d_result, 0, sizeof(T)));
+  RUNTIME_CHECK(DEVICE_MEMCPY(d_weight, h_weight.data(),
+                              hidden_dim * sizeof(T),
+                              DEVICE_MEMCPY_HOST_TO_DEVICE));
 
-  const size_t required_blocks =
-      (diagonal_size + kTraceBlockSize - 1) / kTraceBlockSize;
-  const int block_count =
-      static_cast<int>(std::min<size_t>(required_blocks, 256));
-  traceKernel<<<block_count, kTraceBlockSize>>>(d_input, d_result,
-                                                diagonal_size, cols);
+  // One block per row. A fixed power-of-two block keeps the tree reduction
+  // valid; threads with no column contribute a zero square.
+  rmsNormKernel<T><<<static_cast<unsigned int>(rows), kRmsNormBlockSize>>>(
+      d_input, d_weight, d_output, hidden_dim, eps);
   RUNTIME_CHECK(DEVICE_GET_LAST_ERROR());
 
-  T result = T(0);
-  RUNTIME_CHECK(DEVICE_MEMCPY(&result, d_result, sizeof(T),
+  RUNTIME_CHECK(DEVICE_MEMCPY(h_output.data(), d_output,
+                              element_count * sizeof(T),
                               DEVICE_MEMCPY_DEVICE_TO_HOST));
   RUNTIME_CHECK(DEVICE_FREE(d_buffer));
-  return result;
 }
 
 /**
@@ -762,8 +828,10 @@ void flashAttention(const std::vector<T>& h_q, const std::vector<T>& h_k,
 // Explicit Template Instantiations (REQUIRED FOR LINKING WITH TESTER.O)
 // DO NOT MODIFY THIS SECTION
 // *********************************************************************
-template int trace<int>(const std::vector<int>&, size_t, size_t);
-template float trace<float>(const std::vector<float>&, size_t, size_t);
+template void rmsNorm<float>(const std::vector<float>&, const std::vector<float>&,
+  std::vector<float>&, size_t, size_t, float);
+template void rmsNorm<half>(const std::vector<half>&, const std::vector<half>&,
+  std::vector<half>&, size_t, size_t, float);
 template void flashAttention<float>(const std::vector<float>&, const std::vector<float>&,
   const std::vector<float>&, std::vector<float>&,
   int, int, int, int, int, int, bool);
