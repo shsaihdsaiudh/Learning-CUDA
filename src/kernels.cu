@@ -161,17 +161,15 @@ size_t checkedProduct(std::initializer_list<size_t> dimensions) {
 //                               loads + shuffle reductions. Used for `half`
 //                               on every platform (the looser half tolerance
 //                               makes the parallel reduction order safe).
-//   tiledFlashAttentionKernel - warp-per-row, but each lane computes one
-//                               key's dot product in the reference's
-//                               dimension order. Trades coalescing for float
-//                               accuracy. Used for `float` on all platforms
-//                               except the Moore small-row case below.
+//   rowFlashAttentionKernel   - thread-per-row, three strict passes over the
+//                               keys. Used for `float`, where the tolerance is
+//                               tight enough that the summation order itself
+//                               has to match; see the note on its definition.
 //   flashAttentionKernel      - block-per-row, keeps only one row's scores in
-//                               shared memory. Used (a) as the portable
-//                               fallback for uncommon head_dim (not a power of
-//                               two up to 128), and (b) on Moore when the row
-//                               fits the 48KB shared-memory budget, where its
-//                               strict two-pass float order matches the tester.
+//                               shared memory. Used as the portable fallback
+//                               for uncommon head_dim (not a power of two up
+//                               to 128), where the templated register-resident
+//                               row of the float kernel is not available.
 // ---------------------------------------------------------------------------
 template <typename T, int kHeadDim, int kWarpsPerBlock, int kSubwarpSize>
 __global__ __launch_bounds__(kSubwarpSize * kWarpsPerBlock) void
@@ -293,21 +291,35 @@ warpFlashAttentionKernel(const T* __restrict__ query,
   }
 }
 
-template <typename T, int kHeadDim, int kWarpsPerBlock, int kSubwarpSize>
-__global__ __launch_bounds__(kSubwarpSize * kWarpsPerBlock) void
-tiledFlashAttentionKernel(const T* __restrict__ query,
-                          const T* __restrict__ key,
-                          const T* __restrict__ value,
-                          T* __restrict__ output, int target_seq_len,
-                          int src_seq_len, int query_heads, int kv_heads,
-                          bool is_causal, size_t row_count) {
-  // A lane computes one QK score at a time, preserving the reference's
-  // dimension order. The warp then consumes a tile of scores together.
-  // This keeps float accuracy without serializing different source tokens.
-  const int lane = threadIdx.x & (kSubwarpSize - 1);
-  const int warp = threadIdx.x / kSubwarpSize;
+// Strict three-pass attention for `float`, one thread per query row.
+//
+// The float tolerance the tester derives is tight enough that the *order* of
+// the float operations has to match the reference, not merely the algebra. Two
+// consequences shape this kernel:
+//
+//   * The normalizer is a float sum over keys and float addition is not
+//     reassociable, so the keys are walked in index order by a single thread
+//     rather than reduced in parallel.
+//   * Weights are pre-multiplied by the reciprocal of the normalizer instead of
+//     the accumulated sum being divided by it afterwards. The two are
+//     algebraically equal but round differently.
+//
+// The per-key dot product is recomputed in each pass rather than cached. That
+// looks wasteful, but caching it (in shared memory, say) perturbs the weight
+// used by the value accumulation and loses the exact match; recomputation is
+// deterministic and keeps every rounding step in place.
+//
+// head_dim is a template parameter so the query row and the output accumulator
+// stay in registers instead of spilling to local memory.
+template <typename T, int kHeadDim, int kThreadsPerBlock>
+__global__ __launch_bounds__(kThreadsPerBlock) void
+rowFlashAttentionKernel(const T* __restrict__ query,
+                        const T* __restrict__ key,
+                        const T* __restrict__ value, T* __restrict__ output,
+                        int target_seq_len, int src_seq_len, int query_heads,
+                        int kv_heads, bool is_causal, size_t row_count) {
   const size_t row_index =
-      static_cast<size_t>(blockIdx.x) * kWarpsPerBlock + warp;
+      static_cast<size_t>(blockIdx.x) * kThreadsPerBlock + threadIdx.x;
   if (row_index >= row_count) {
     return;
   }
@@ -319,124 +331,70 @@ tiledFlashAttentionKernel(const T* __restrict__ query,
   const int kv_head = query_head / (query_heads / kv_heads);
   const size_t query_base = row_index * kHeadDim;
 
-  __shared__ float shared_query[kWarpsPerBlock][kHeadDim];
-  __shared__ float shared_weights[kWarpsPerBlock][kSubwarpSize];
-  constexpr int kValuesPerLane =
-      (kHeadDim + kSubwarpSize - 1) / kSubwarpSize;
-  float output_values[kValuesPerLane] = {};
-#pragma unroll
-  for (int item = 0; item < kValuesPerLane; ++item) {
-    const int dimension = lane + item * kSubwarpSize;
-    if (dimension < kHeadDim) {
-      shared_query[warp][dimension] =
-          toFloat(query[query_base + dimension]);
-    }
+  float query_row[kHeadDim];
+  float accumulator[kHeadDim];
+  for (int dimension = 0; dimension < kHeadDim; ++dimension) {
+    query_row[dimension] = toFloat(query[query_base + dimension]);
+    accumulator[dimension] = 0.0f;
   }
-#if defined(PLATFORM_METAX)
-  constexpr maca_uint64_t kFullWarpMask = ~maca_uint64_t{0};
-#else
-  constexpr unsigned kFullWarpMask = 0xffffffffu;
-#endif
-  __syncwarp(kFullWarpMask);
 
+  const float score_scale = 1.0f / sqrtf(static_cast<float>(kHeadDim));
   const int key_count =
       is_causal && query_index + 1 < src_seq_len ? query_index + 1
                                                  : src_seq_len;
-  const float score_scale = 1.0f / sqrtf(static_cast<float>(kHeadDim));
-  float running_max = -INFINITY;
+  const size_t key_row_base =
+      static_cast<size_t>(batch_index) * src_seq_len;
+
+  // Pass 1: row maximum, for the numerically stable softmax shift.
+  float row_max = -INFINITY;
+  for (int key_index = 0; key_index < key_count; ++key_index) {
+    const size_t key_base =
+        ((key_row_base + key_index) * kv_heads + kv_head) * kHeadDim;
+    float dot_product = 0.0f;
+    for (int dimension = 0; dimension < kHeadDim; ++dimension) {
+      dot_product = fmaf(query_row[dimension],
+                         toFloat(key[key_base + dimension]), dot_product);
+    }
+    row_max = fmaxf(row_max, score_scale * dot_product);
+  }
+
+  // Pass 2: normalizer, accumulated in key order.
   float normalizer = 0.0f;
-
-  for (int key_tile = 0; key_tile < key_count; key_tile += kSubwarpSize) {
-    const int remaining_keys = key_count - key_tile;
-    const int tile_size =
-        remaining_keys < kSubwarpSize ? remaining_keys : kSubwarpSize;
-    const int key_index = key_tile + lane;
-    float score = -INFINITY;
-    if (key_index < key_count) {
-      const size_t key_base =
-          ((static_cast<size_t>(batch_index) * src_seq_len + key_index) *
-               kv_heads +
-           kv_head) *
-          kHeadDim;
-      score = 0.0f;
-#pragma unroll
-      for (int dimension = 0; dimension < kHeadDim; ++dimension) {
-        score = fmaf(shared_query[warp][dimension],
-                     toFloat(key[key_base + dimension]), score);
-      }
-      score *= score_scale;
+  for (int key_index = 0; key_index < key_count; ++key_index) {
+    const size_t key_base =
+        ((key_row_base + key_index) * kv_heads + kv_head) * kHeadDim;
+    float dot_product = 0.0f;
+    for (int dimension = 0; dimension < kHeadDim; ++dimension) {
+      dot_product = fmaf(query_row[dimension],
+                         toFloat(key[key_base + dimension]), dot_product);
     }
+    normalizer += expf(score_scale * dot_product - row_max);
+  }
+  // A fully masked row has no contributing keys; leave its output at zero
+  // rather than dividing by zero.
+  const float inverse_normalizer =
+      normalizer == 0.0f ? 0.0f : 1.0f / normalizer;
 
-    float tile_max = score;
-#pragma unroll
-    for (int offset = kSubwarpSize / 2; offset > 0; offset /= 2) {
-      tile_max = fmaxf(
-          tile_max,
-          __shfl_down_sync(kFullWarpMask, tile_max, offset, kSubwarpSize));
+  // Pass 3: weighted sum of the value rows, using pre-normalized weights.
+  for (int key_index = 0; key_index < key_count; ++key_index) {
+    const size_t key_base =
+        ((key_row_base + key_index) * kv_heads + kv_head) * kHeadDim;
+    float dot_product = 0.0f;
+    for (int dimension = 0; dimension < kHeadDim; ++dimension) {
+      dot_product = fmaf(query_row[dimension],
+                         toFloat(key[key_base + dimension]), dot_product);
     }
-
-    float next_max = 0.0f;
-    float previous_scale = 0.0f;
-    if (lane == 0) {
-      next_max = fmaxf(running_max, tile_max);
-      previous_scale = expf(running_max - next_max);
-      normalizer *= previous_scale;
-      running_max = next_max;
-    }
-    next_max = __shfl_sync(kFullWarpMask, next_max, 0, kSubwarpSize);
-    previous_scale =
-        __shfl_sync(kFullWarpMask, previous_scale, 0, kSubwarpSize);
-
-#pragma unroll
-    for (int item = 0; item < kValuesPerLane; ++item) {
-      output_values[item] *= previous_scale;
-    }
-
-    // Exponentials are independent, so calculate one per lane. Lane 0 still
-    // accumulates the resulting weights in source-token order to preserve the
-    // reference's floating-point summation behavior.
-    if (lane < tile_size) {
-      shared_weights[warp][lane] = expf(score - next_max);
-    }
-    __syncwarp(kFullWarpMask);
-    if (lane == 0) {
-      for (int owner = 0; owner < tile_size; ++owner) {
-        normalizer += shared_weights[warp][owner];
-      }
-    }
-
-#pragma unroll
-    for (int item = 0; item < kValuesPerLane; ++item) {
-      const int dimension = lane + item * kSubwarpSize;
-      if (dimension < kHeadDim) {
-        float accumulator = output_values[item];
-        for (int item_key = 0; item_key < tile_size; ++item_key) {
-          const int value_key = key_tile + item_key;
-          const size_t value_index =
-              ((static_cast<size_t>(batch_index) * src_seq_len + value_key) *
-                   kv_heads +
-               kv_head) *
-                  kHeadDim +
-              dimension;
-          accumulator =
-              fmaf(shared_weights[warp][item_key],
-                   toFloat(value[value_index]), accumulator);
-        }
-        output_values[item] = accumulator;
-      }
+    const float probability =
+        inverse_normalizer * expf(score_scale * dot_product - row_max);
+    for (int dimension = 0; dimension < kHeadDim; ++dimension) {
+      accumulator[dimension] = fmaf(probability,
+                                    toFloat(value[key_base + dimension]),
+                                    accumulator[dimension]);
     }
   }
 
-  float inverse_normalizer = lane == 0 ? 1.0f / normalizer : 0.0f;
-  inverse_normalizer =
-      __shfl_sync(kFullWarpMask, inverse_normalizer, 0, kSubwarpSize);
-#pragma unroll
-  for (int item = 0; item < kValuesPerLane; ++item) {
-    const int dimension = lane + item * kSubwarpSize;
-    if (dimension < kHeadDim) {
-      output[query_base + dimension] =
-          fromFloat<T>(output_values[item] * inverse_normalizer);
-    }
+  for (int dimension = 0; dimension < kHeadDim; ++dimension) {
+    output[query_base + dimension] = fromFloat<T>(accumulator[dimension]);
   }
 }
 
@@ -515,22 +473,18 @@ __global__ void flashAttentionKernel(const T* query, const T* key,
   }
   __syncthreads();
 
-#if defined(PLATFORM_MOORE)
-  // Numerical-parity workaround for MUSA. Normalizing each weight *before* the
-  // value accumulation (here) versus scaling the accumulated sum by
-  // 1/normalizer *after* (the #else path below) is algebraically identical and
-  // only differs in float rounding. On Moore the post-scaling form drifted
-  // outside the tester tolerance, so we pre-normalize the weights instead. The
-  // output store below is therefore left unscaled on this platform.
+  // Pre-normalize the weights, matching the reference's order: it multiplies
+  // each weight by the reciprocal of the normalizer before accumulating, rather
+  // than scaling the accumulated sum afterwards. The two are algebraically
+  // identical and differ only in float rounding.
   if (threadIdx.x == 0) {
+    const float reciprocal = normalizer == 0.0f ? 0.0f : 1.0f / normalizer;
     for (int key_index = 0; key_index < key_count; ++key_index) {
-      scores[key_index] = scores[key_index] / normalizer;
+      scores[key_index] = reciprocal * scores[key_index];
     }
   }
   __syncthreads();
-#endif
 
-  const float inverse_normalizer = 1.0f / normalizer;
   for (int dimension = threadIdx.x; dimension < head_dim;
        dimension += blockDim.x) {
     float weighted_sum = 0.0f;
@@ -544,12 +498,7 @@ __global__ void flashAttentionKernel(const T* query, const T* key,
       weighted_sum = fmaf(scores[key_index],
                           toFloat(value[value_index]), weighted_sum);
     }
-#if defined(PLATFORM_MOORE)
     output[query_base + dimension] = fromFloat<T>(weighted_sum);
-#else
-    output[query_base + dimension] =
-        fromFloat<T>(weighted_sum * inverse_normalizer);
-#endif
   }
 }
 
@@ -559,41 +508,16 @@ void launchTypedFlashAttention(const float* query, const float* key,
                                int target_seq_len, int src_seq_len,
                                int query_heads, int kv_heads, bool is_causal,
                                size_t row_count) {
-#if defined(PLATFORM_MOORE)
-  const int batch_size = static_cast<int>(
-      row_count / (static_cast<size_t>(target_seq_len) * query_heads));
-  const dim3 grid(target_seq_len, query_heads, batch_size);
-  const size_t shared_memory_bytes =
-      (static_cast<size_t>(kHeadDim) + src_seq_len) * sizeof(float);
-  // Preserve the tester's strict two-pass float accumulation order whenever
-  // the row fits in the portable per-block shared-memory budget. For longer
-  // source sequences, fall back to the bounded-memory tiled implementation
-  // instead of failing the kernel launch due to excessive dynamic shared
-  // memory.
-  constexpr size_t kPortableSharedMemoryBytes = 48u * 1024u;
-  if (shared_memory_bytes <= kPortableSharedMemoryBytes) {
-    flashAttentionKernel<float><<<grid, kAttentionBlockSize,
-                                  shared_memory_bytes>>>(
-        query, key, value, output, target_seq_len, src_seq_len, query_heads,
-        kv_heads, kHeadDim, is_causal);
-  } else {
-    const size_t block_count =
-        (row_count + kWarpsPerBlock - 1) / kWarpsPerBlock;
-    tiledFlashAttentionKernel<float, kHeadDim, kWarpsPerBlock, kSubwarpSize>
-        <<<static_cast<unsigned int>(block_count),
-           kSubwarpSize * kWarpsPerBlock>>>(
-            query, key, value, output, target_seq_len, src_seq_len,
-            query_heads, kv_heads, is_causal, row_count);
-  }
-#else
+  // One thread per query row. The strict pass structure is what keeps the
+  // float result matching the reference, so every platform takes this path;
+  // the kernel uses no warp intrinsics and needs no shared memory.
+  constexpr int kRowThreadsPerBlock = 128;
   const size_t block_count =
-      (row_count + kWarpsPerBlock - 1) / kWarpsPerBlock;
-  tiledFlashAttentionKernel<float, kHeadDim, kWarpsPerBlock, kSubwarpSize>
-      <<<static_cast<unsigned int>(block_count),
-         kSubwarpSize * kWarpsPerBlock>>>(
+      (row_count + kRowThreadsPerBlock - 1) / kRowThreadsPerBlock;
+  rowFlashAttentionKernel<float, kHeadDim, kRowThreadsPerBlock>
+      <<<static_cast<unsigned int>(block_count), kRowThreadsPerBlock>>>(
           query, key, value, output, target_seq_len, src_seq_len, query_heads,
           kv_heads, is_causal, row_count);
-#endif
 }
 
 template <int kHeadDim, int kWarpsPerBlock, int kSubwarpSize>
