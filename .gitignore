@@ -18,6 +18,20 @@
 # name `nul`, which is not a usable path here).
 /nul
 
+# Throwaway probes and microbenchmarks written while bringing up each vendor's
+# GPU: architecture detection, kernel-execution checks, block-size sweeps.
+/.bench*.mu
+/.direct_ix.cu
+/.iso.cu
+/.lane.cu
+/.probe.mu
+/.probe_ix.cu
+/.shape_probe.cu
+/.strict.cu
+/.sweep.mu
+/.tpl_ix.cu
+/.warp_float.cu
+
 # Editor / local tooling
 /.idea/
 /.agents/
