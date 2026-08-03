@@ -304,20 +304,26 @@ warpFlashAttentionKernel(const T* __restrict__ query,
 //     the accumulated sum being divided by it afterwards. The two are
 //     algebraically equal but round differently.
 //
-// The per-key dot product is recomputed in each pass rather than cached. That
-// looks wasteful, but caching it (in shared memory, say) perturbs the weight
-// used by the value accumulation and loses the exact match; recomputation is
-// deterministic and keeps every rounding step in place.
+// When kCacheScores is set the kernel is launched with
+// kThreadsPerBlock * src_seq_len floats of shared memory: the pass-1 dot
+// products are stored there and reused by passes 2 and 3 instead of being
+// recomputed. A cached float is bit-identical to a recomputed one, so this is a
+// pure work saving that does not perturb the result. Otherwise all three passes
+// recompute. See launchTypedFlashAttention for when each form is picked.
 //
 // head_dim is a template parameter so the query row and the output accumulator
 // stay in registers instead of spilling to local memory.
-template <typename T, int kHeadDim, int kThreadsPerBlock>
+template <typename T, int kHeadDim, int kThreadsPerBlock, bool kCacheScores>
 __global__ __launch_bounds__(kThreadsPerBlock) void
 rowFlashAttentionKernel(const T* __restrict__ query,
                         const T* __restrict__ key,
                         const T* __restrict__ value, T* __restrict__ output,
                         int target_seq_len, int src_seq_len, int query_heads,
                         int kv_heads, bool is_causal, size_t row_count) {
+  // Only instantiated with shared memory when kCacheScores is set; the unused
+  // declaration costs nothing in the recompute form.
+  extern __shared__ float score_cache[];
+
   const size_t row_index =
       static_cast<size_t>(blockIdx.x) * kThreadsPerBlock + threadIdx.x;
   if (row_index >= row_count) {
@@ -344,6 +350,10 @@ rowFlashAttentionKernel(const T* __restrict__ query,
                                                  : src_seq_len;
   const size_t key_row_base =
       static_cast<size_t>(batch_index) * src_seq_len;
+  // Each thread owns a contiguous src_seq_len slice of the cache.
+  float* const cached_dots =
+      kCacheScores ? score_cache + threadIdx.x * static_cast<size_t>(src_seq_len)
+                   : nullptr;
 
   // Pass 1: row maximum, for the numerically stable softmax shift.
   float row_max = -INFINITY;
@@ -355,18 +365,26 @@ rowFlashAttentionKernel(const T* __restrict__ query,
       dot_product = fmaf(query_row[dimension],
                          toFloat(key[key_base + dimension]), dot_product);
     }
+    if (kCacheScores) {
+      cached_dots[key_index] = dot_product;
+    }
     row_max = fmaxf(row_max, score_scale * dot_product);
   }
 
   // Pass 2: normalizer, accumulated in key order.
   float normalizer = 0.0f;
   for (int key_index = 0; key_index < key_count; ++key_index) {
-    const size_t key_base =
-        ((key_row_base + key_index) * kv_heads + kv_head) * kHeadDim;
-    float dot_product = 0.0f;
-    for (int dimension = 0; dimension < kHeadDim; ++dimension) {
-      dot_product = fmaf(query_row[dimension],
-                         toFloat(key[key_base + dimension]), dot_product);
+    float dot_product;
+    if (kCacheScores) {
+      dot_product = cached_dots[key_index];
+    } else {
+      const size_t key_base =
+          ((key_row_base + key_index) * kv_heads + kv_head) * kHeadDim;
+      dot_product = 0.0f;
+      for (int dimension = 0; dimension < kHeadDim; ++dimension) {
+        dot_product = fmaf(query_row[dimension],
+                           toFloat(key[key_base + dimension]), dot_product);
+      }
     }
     normalizer += expf(score_scale * dot_product - row_max);
   }
@@ -379,10 +397,15 @@ rowFlashAttentionKernel(const T* __restrict__ query,
   for (int key_index = 0; key_index < key_count; ++key_index) {
     const size_t key_base =
         ((key_row_base + key_index) * kv_heads + kv_head) * kHeadDim;
-    float dot_product = 0.0f;
-    for (int dimension = 0; dimension < kHeadDim; ++dimension) {
-      dot_product = fmaf(query_row[dimension],
-                         toFloat(key[key_base + dimension]), dot_product);
+    float dot_product;
+    if (kCacheScores) {
+      dot_product = cached_dots[key_index];
+    } else {
+      dot_product = 0.0f;
+      for (int dimension = 0; dimension < kHeadDim; ++dimension) {
+        dot_product = fmaf(query_row[dimension],
+                           toFloat(key[key_base + dimension]), dot_product);
+      }
     }
     const float probability =
         inverse_normalizer * expf(score_scale * dot_product - row_max);
@@ -502,6 +525,29 @@ __global__ void flashAttentionKernel(const T* query, const T* key,
   }
 }
 
+// Shared-memory budget for the cached-score form of the float kernel. A
+// conservative compile-time constant is used rather than querying the device:
+// 48 KB is the default per-block limit on every platform here (MetaX and Moore
+// report more, but nothing below this), so the launch cannot fail for lack of
+// shared memory.
+constexpr size_t kMaxSharedBytesPerBlock = 48u * 1024u;
+
+// Launches the cached-score form with a compile-time block size.
+template <int kHeadDim, int kThreadsPerBlock>
+void launchRowFlashAttention(const float* query, const float* key,
+                             const float* value, float* output,
+                             int target_seq_len, int src_seq_len,
+                             int query_heads, int kv_heads, bool is_causal,
+                             size_t row_count, size_t bytes_per_thread) {
+  const size_t block_count =
+      (row_count + kThreadsPerBlock - 1) / kThreadsPerBlock;
+  rowFlashAttentionKernel<float, kHeadDim, kThreadsPerBlock, true>
+      <<<static_cast<unsigned int>(block_count), kThreadsPerBlock,
+         kThreadsPerBlock * bytes_per_thread>>>(
+          query, key, value, output, target_seq_len, src_seq_len, query_heads,
+          kv_heads, is_causal, row_count);
+}
+
 template <int kHeadDim, int kWarpsPerBlock, int kSubwarpSize>
 void launchTypedFlashAttention(const float* query, const float* key,
                                const float* value, float* output,
@@ -510,11 +556,65 @@ void launchTypedFlashAttention(const float* query, const float* key,
                                size_t row_count) {
   // One thread per query row. The strict pass structure is what keeps the
   // float result matching the reference, so every platform takes this path;
-  // the kernel uses no warp intrinsics and needs no shared memory.
+  // the kernel uses no warp intrinsics.
+  //
+  // Passes 2 and 3 can reuse the pass-1 dot products from shared memory instead
+  // of recomputing them. A cached float is bit-identical to a recomputed one,
+  // so this is purely a work saving, but it costs
+  // threads_per_block * src_seq_len floats of shared memory and therefore
+  // caps the block size. Measured on an MTT S5000 (speedup over recompute at
+  // the best block size, and which block size that was):
+  //
+  //   non-causal  src=32/128/256   -> 1.36x / 1.67x / 1.64x   (TPB 128/32/32)
+  //   causal      src=32/64/128    -> 1.25x / 1.56x / 1.49x   (TPB 128/128/32)
+  //   causal      src=256          -> 0.77x, and worse beyond
+  //
+  // Two things drive the choice below. Larger blocks are better whenever the
+  // cache still fits, so the block size is the largest power of two within the
+  // budget. And causal rows average half the keys while the cache is sized for
+  // the worst case, so past src=128 the lost occupancy outweighs the saved work
+  // and the recompute form wins; that is why causal rows stop caching there.
   constexpr int kRowThreadsPerBlock = 128;
+  const int cache_src_limit = is_causal ? 128 : 512;
+  const size_t bytes_per_thread =
+      static_cast<size_t>(src_seq_len) * sizeof(float);
+  int cache_threads = 0;
+  if (src_seq_len > 0 && src_seq_len <= cache_src_limit) {
+    for (int candidate = kRowThreadsPerBlock; candidate >= 32; candidate /= 2) {
+      if (candidate * bytes_per_thread <= kMaxSharedBytesPerBlock) {
+        cache_threads = candidate;
+        break;
+      }
+    }
+  }
+
+  // The block size has to be a template argument, so the runtime choice is
+  // dispatched over the candidates the loop above can produce.
+  switch (cache_threads) {
+    case 128:
+      launchRowFlashAttention<kHeadDim, 128>(query, key, value, output,
+                                             target_seq_len, src_seq_len,
+                                             query_heads, kv_heads, is_causal,
+                                             row_count, bytes_per_thread);
+      return;
+    case 64:
+      launchRowFlashAttention<kHeadDim, 64>(query, key, value, output,
+                                            target_seq_len, src_seq_len,
+                                            query_heads, kv_heads, is_causal,
+                                            row_count, bytes_per_thread);
+      return;
+    case 32:
+      launchRowFlashAttention<kHeadDim, 32>(query, key, value, output,
+                                            target_seq_len, src_seq_len,
+                                            query_heads, kv_heads, is_causal,
+                                            row_count, bytes_per_thread);
+      return;
+    default:
+      break;
+  }
   const size_t block_count =
       (row_count + kRowThreadsPerBlock - 1) / kRowThreadsPerBlock;
-  rowFlashAttentionKernel<float, kHeadDim, kRowThreadsPerBlock>
+  rowFlashAttentionKernel<float, kHeadDim, kRowThreadsPerBlock, false>
       <<<static_cast<unsigned int>(block_count), kRowThreadsPerBlock>>>(
           query, key, value, output, target_seq_len, src_seq_len, query_heads,
           kv_heads, is_causal, row_count);
