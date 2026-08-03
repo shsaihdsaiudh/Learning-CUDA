@@ -15,7 +15,9 @@ PLATFORM        ?= nvidia
 PLATFORM_DEFINE ?= -DPLATFORM_NVIDIA
 STUDENT_SUFFIX  := cu
 CFLAGS          := -std=c++17 -O3
-EXTRA_LIBS     	:= 
+EXTRA_LIBS     	:=
+# Flags for the compile step only; unsafe or useless on the link line.
+COMPILE_FLAGS  	:=
 
 # Compiler & Tester object selection based on PLATFORM
 ifeq ($(PLATFORM),nvidia)
@@ -28,6 +30,12 @@ else ifeq ($(PLATFORM),iluvatar)
     TEST_OBJ    	:= tester/tester_iluvatar.o
 	PLATFORM_DEFINE := -DPLATFORM_ILUVATAR
 	EXTRA_LIBS		:= -lcudart -I/usr/local/corex/include -L/usr/local/corex/lib64 -fPIC
+	# clang++ does not infer the CoreX device language from the .cu suffix, and
+	# once told to, it defaults to ivcore11. The prebuilt tester object carries
+	# ivcore-2-0-0 device code and cannot be recompiled, so the arch has to be
+	# pinned to match; otherwise the tester fails at startup with "no kernel
+	# image is available for execution on the device".
+	COMPILE_FLAGS	:= -x ivcore --cuda-gpu-arch=ivcore20
 else ifeq ($(PLATFORM),moore)
     CC          	:= mcc
 	CFLAGS          := -std=c++11 -O3
@@ -100,4 +108,4 @@ $(TARGET): $(STUDENT_OBJ) $(TEST_OBJ)
 # Generate src object: Compile kernels.cu (triggers template instantiation)
 $(STUDENT_OBJ): $(STUDENT_SRC)
 	@echo "=== Compiling student code ($(STUDENT_SRC)) ==="
-	$(CC) $(CFLAGS) $(PLATFORM_DEFINE) -c $< -o $@
+	$(CC) $(CFLAGS) $(COMPILE_FLAGS) $(PLATFORM_DEFINE) -c $< -o $@
