@@ -30,12 +30,14 @@ else ifeq ($(PLATFORM),iluvatar)
     TEST_OBJ    	:= tester/tester_iluvatar.o
 	PLATFORM_DEFINE := -DPLATFORM_ILUVATAR
 	EXTRA_LIBS		:= -lcudart -I/usr/local/corex/include -L/usr/local/corex/lib64 -fPIC
-	# clang++ does not infer the CoreX device language from the .cu suffix, and
-	# once told to, it defaults to ivcore11. The prebuilt tester object carries
-	# ivcore-2-0-0 device code and cannot be recompiled, so the arch has to be
-	# pinned to match; otherwise the tester fails at startup with "no kernel
-	# image is available for execution on the device".
-	COMPILE_FLAGS	:= -x ivcore --cuda-gpu-arch=ivcore20
+	# clang++ does not infer the CoreX device language from the .cu suffix, so
+	# -x ivcore is required or no device code is emitted at all. The arch is
+	# pinned explicitly rather than left to the default: the prebuilt tester
+	# object cannot be recompiled, and if our device code does not cover the
+	# card the tester fails at startup with "no kernel image is available for
+	# execution on the device". Both generations are embedded so one binary
+	# runs on either; the runtime picks the matching slice.
+	COMPILE_FLAGS	:= -x ivcore --cuda-gpu-arch=ivcore11 --cuda-gpu-arch=ivcore20
 else ifeq ($(PLATFORM),moore)
     CC          	:= mcc
 	CFLAGS          := -std=c++11 -O3
