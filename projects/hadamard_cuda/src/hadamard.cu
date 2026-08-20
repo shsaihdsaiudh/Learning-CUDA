@@ -11,9 +11,11 @@
 namespace hadamard {
 namespace {
 
+// 一个 block 固定包含 8 个 warp；每个 warp 独立处理一行。
 constexpr int kWarpSize = 32;
 constexpr int kWarpsPerBlock = 8;
 
+// 读取时把 FP16/BF16 转成 FP32，避免在蝶形累加过程中反复进行低精度运算。
 template <typename T>
 __device__ __forceinline__ float load_as_float(const T* ptr) {
   return static_cast<float>(*ptr);
@@ -46,10 +48,13 @@ store_from_float<__nv_bfloat16>(float value) {
 
 template <typename T>
 __device__ __forceinline__ float round_to_storage(float value) {
+  // 融合量化前显式模拟一次写入目标存储类型的舍入，
+  // 这样才能与“变换结果落地后再量化”的路径逐字节一致。
   const T rounded = store_from_float<T>(value);
   return load_as_float(&rounded);
 }
 
+// 一个轻量的整数混合函数，用于根据 column 和 seed 生成稳定的符号。
 __host__ __device__ __forceinline__ std::uint32_t mix32(std::uint32_t x) {
   x ^= x >> 16;
   x *= 0x7feb352du;
@@ -60,6 +65,7 @@ __host__ __device__ __forceinline__ std::uint32_t mix32(std::uint32_t x) {
 
 __device__ __forceinline__ float random_sign(int column,
                                               std::uint32_t seed) {
+  // seed 为 0 时关闭随机符号；否则同一列在所有 row 上使用相同的 ±1。
   if (seed == 0) return 1.0f;
   return (mix32(static_cast<std::uint32_t>(column) ^ seed) & 1u) ? -1.0f
                                                                  : 1.0f;
@@ -78,6 +84,8 @@ void warp_fht_kernel(const T* __restrict__ input, T* __restrict__ output,
       static_cast<std::size_t>(blockIdx.x) * kWarpsPerBlock + warp_in_block;
   if (row >= rows) return;
 
+  // 每个 lane 负责 column = lane + 32 * item，因此一个 warp 可以覆盖
+  // D 个元素：D=64/128/256 时每个线程分别持有 2/4/8 个寄存器值。
   const T* row_input = input + row * D;
   float values[kItems];
 #pragma unroll
@@ -87,9 +95,9 @@ void warp_fht_kernel(const T* __restrict__ input, T* __restrict__ output,
                    random_sign(column, sign_seed);
   }
 
-  // The first five butterfly stages exchange values between lanes. Remaining
-  // stages exchange registers within a lane. Thus a complete row never touches
-  // shared memory and requires only one global read and one global write.
+  // 前五级（stride=1..16）通过 warp shuffle 在 lane 之间交换数据；
+  // stride>=32 的级别只需要交换同一线程的寄存器。整个 row 不访问共享内存，
+  // 因而只需要一次全局读和一次全局写。
 #pragma unroll
   for (int stride = 1; stride < kWarpSize; stride <<= 1) {
 #pragma unroll
@@ -119,7 +127,7 @@ void warp_fht_kernel(const T* __restrict__ input, T* __restrict__ output,
 #pragma unroll
   for (int item = 0; item < kItems; ++item) values[item] *= kNormalization;
 
-  // Match the explicit FHT(T output) -> quantize composition bit-for-bit.
+  // 量化路径先舍入到 T，严格匹配显式的 FHT(T output) -> quantize 组合。
   if constexpr (kQuantize) {
 #pragma unroll
     for (int item = 0; item < kItems; ++item)
@@ -134,6 +142,7 @@ void warp_fht_kernel(const T* __restrict__ input, T* __restrict__ output,
           store_from_float<T>(values[item]);
     }
   } else {
+    // 先在 warp 内求出该 row 的 absmax，再由 lane 0 写入逐行 scale。
     float absmax = 0.0f;
 #pragma unroll
     for (int item = 0; item < kItems; ++item) {
@@ -152,6 +161,7 @@ void warp_fht_kernel(const T* __restrict__ input, T* __restrict__ output,
     if (lane == 0) scales[row] = scale;
 
     if constexpr (kMode == 8) {
+      // INT8 使用对称范围 [-127, 127]，每个元素占一个字节。
       auto* row_output = static_cast<std::int8_t*>(quantized) + row * D;
 #pragma unroll
       for (int item = 0; item < kItems; ++item) {
@@ -160,6 +170,7 @@ void warp_fht_kernel(const T* __restrict__ input, T* __restrict__ output,
         row_output[lane + item * kWarpSize] = static_cast<std::int8_t>(q);
       }
     } else if constexpr (kMode == 4) {
+      // INT4 使用 [-7, 7]，相邻两个维度打包到一个 byte。
       auto* row_output = static_cast<std::uint8_t*>(quantized) + row * (D / 2);
 #pragma unroll
       for (int item = 0; item < kItems; ++item) {
@@ -174,6 +185,7 @@ void warp_fht_kernel(const T* __restrict__ input, T* __restrict__ output,
         }
       }
     } else {
+      // FP8 使用 E4M3 finite 模式，并通过 row scale 覆盖输入动态范围。
       auto* row_output = static_cast<__nv_fp8_storage_t*>(quantized) + row * D;
 #pragma unroll
       for (int item = 0; item < kItems; ++item) {
@@ -189,6 +201,7 @@ __global__ void shared_memory_fht_kernel(const T* __restrict__ input,
                                          T* __restrict__ output,
                                          std::size_t rows,
                                          std::uint32_t sign_seed) {
+  // 每个 block 只处理一行，shared memory 保存该行的全部 FP32 中间值。
   __shared__ float values[D];
   const std::size_t row = blockIdx.x;
   if (row >= rows) return;
@@ -202,6 +215,7 @@ __global__ void shared_memory_fht_kernel(const T* __restrict__ input,
                    random_sign(second, sign_seed);
   __syncthreads();
 
+  // 每一级都需要读同步、写同步，因此它是 warp 版本的基线而不是主路径。
   for (int stride = 1; stride < D; stride <<= 1) {
     const int group = tid / stride;
     const int offset = tid - group * stride;
@@ -232,6 +246,7 @@ void row_quant_kernel(const T* __restrict__ input, void* __restrict__ output,
       static_cast<std::size_t>(blockIdx.x) * kWarpsPerBlock + warp_in_block;
   if (row >= rows) return;
 
+  // 该 kernel 输入已经是存储类型 T，用于单独执行量化并和融合版本比较。
   float values[kItems];
   float absmax = 0.0f;
 #pragma unroll
@@ -287,6 +302,7 @@ cudaError_t dispatch_transform(const T* input, T* output, std::size_t rows,
                                cudaStream_t stream) {
   if (rows == 0) return cudaSuccess;
   if constexpr (kBaseline) {
+    // 基线是一行一个 block，线程数为 D/2，每个线程负责两个元素。
 #define LAUNCH_BASELINE(D)                                                     \
   shared_memory_fht_kernel<T, D><<<static_cast<unsigned>(rows), D / 2, 0,      \
                                     stream>>>(input, output, rows, sign_seed)
@@ -298,6 +314,7 @@ cudaError_t dispatch_transform(const T* input, T* output, std::size_t rows,
     }
 #undef LAUNCH_BASELINE
   } else {
+    // 快速路径按每 8 行一个 block 计算 grid，尾部不足 8 行的 warp 会提前返回。
     const unsigned blocks =
         static_cast<unsigned>((rows + kWarpsPerBlock - 1) / kWarpsPerBlock);
 #define LAUNCH_FAST(D)                                                        \
@@ -320,6 +337,7 @@ cudaError_t dispatch_quant(const T* input, void* output, float* scales,
                            std::size_t rows, int head_dim,
                            std::uint32_t sign_seed, cudaStream_t stream) {
   if (rows == 0) return cudaSuccess;
+  // kMode=3 表示 FP8，kMode=8 表示 INT8，kMode=4 表示 INT4。
   const unsigned blocks =
       static_cast<unsigned>((rows + kWarpsPerBlock - 1) / kWarpsPerBlock);
 #define LAUNCH_QUANT(D)                                                       \
@@ -341,6 +359,7 @@ cudaError_t dispatch_standalone_quant(const T* input, void* output,
                                       float* scales, std::size_t rows,
                                       int head_dim, cudaStream_t stream) {
   if (rows == 0) return cudaSuccess;
+  // 独立量化与融合量化使用相同的量化规则，但输入来自已落地的变换结果。
   const unsigned blocks =
       static_cast<unsigned>((rows + kWarpsPerBlock - 1) / kWarpsPerBlock);
 #define LAUNCH_ROW_QUANT(D)                                                   \
@@ -362,6 +381,7 @@ cudaError_t dispatch_standalone_quant(const T* input, void* output,
 cudaError_t launch_fast(const void* input, void* output, std::size_t rows,
                         int head_dim, DataType dtype, std::uint32_t sign_seed,
                         cudaStream_t stream) {
+  // 对外 API 只负责校验指针并选择 dtype/维度对应的模板实例；kernel 异步执行。
   if (!input || !output) return cudaErrorInvalidDevicePointer;
   if (dtype == DataType::kFloat16) {
     return dispatch_transform<__half, false>(static_cast<const __half*>(input),
@@ -391,6 +411,7 @@ cudaError_t launch_fused_quant(const void* input, void* quantized,
                                float* scales, std::size_t rows, int head_dim,
                                DataType dtype, QuantType quant,
                                std::uint32_t sign_seed, cudaStream_t stream) {
+  // 融合路径不提供 QuantType::kNone；只要进入该 API 就必须指定量化格式。
   if (!input || !quantized || !scales) return cudaErrorInvalidDevicePointer;
   if (quant == QuantType::kNone) return cudaErrorInvalidValue;
   if (dtype == DataType::kFloat16) {
@@ -427,6 +448,7 @@ cudaError_t launch_quantize(const void* transformed, void* quantized,
                             float* scales, std::size_t rows, int head_dim,
                             DataType dtype, QuantType quant,
                             cudaStream_t stream) {
+  // 该 API 只量化已有的变换结果，不再执行 Hadamard。
   if (!transformed || !quantized || !scales)
     return cudaErrorInvalidDevicePointer;
   if (quant == QuantType::kNone) return cudaErrorInvalidValue;

@@ -22,6 +22,7 @@
 
 namespace {
 
+// 统一把 CUDA/cuBLAS 错误转换成异常，便于命令行测试直接报告失败位置。
 #define CUDA_CHECK(expr)                                                       \
   do {                                                                         \
     const cudaError_t error = (expr);                                           \
@@ -46,6 +47,7 @@ using hadamard::DataType;
 using hadamard::QuantType;
 
 struct Options {
+  // 默认形状对应报告中的主要 benchmark：4×128×32×128。
   int batch = 4;
   int sequence = 128;
   int heads = 32;
@@ -60,6 +62,7 @@ struct Options {
   std::string csv_path;
 };
 
+// 打印命令行参数说明；具体参数解析在 parse_options 中完成。
 void usage(const char* program) {
   std::cout
       << "Usage: " << program << " [options]\n"
@@ -110,6 +113,7 @@ Options parse_options(int argc, char** argv) {
       throw std::invalid_argument("unknown option: " + arg);
     }
   }
+  // kernel 使用编译期维度特化，因此这里只接受三种支持的 head_dim。
   if (options.batch <= 0 || options.sequence <= 0 || options.heads <= 0)
     throw std::invalid_argument("batch, seq, and heads must be positive");
   if (options.head_dim != 64 && options.head_dim != 128 &&
@@ -136,6 +140,8 @@ float sign_for(int column, std::uint32_t seed) {
 
 void cpu_fht(std::vector<float>& values, std::size_t rows, int dim,
              std::uint32_t sign_seed) {
+  // CPU 参考使用完全相同的 Sylvester 蝶形顺序，输入已经先舍入到
+  // FP16/BF16，因此比较时只衡量 GPU kernel 本身的误差。
   for (std::size_t row = 0; row < rows; ++row) {
     float* x = values.data() + row * dim;
     for (int column = 0; column < dim; ++column)
@@ -158,6 +164,7 @@ void cpu_fht(std::vector<float>& values, std::size_t rows, int dim,
 template <typename T>
 std::vector<T> convert_input(const std::vector<float>& input,
                              std::vector<float>* rounded) {
+  // 同时返回转换后的 FP32 副本，供 CPU 参考和误差比较使用。
   std::vector<T> result(input.size());
   rounded->resize(input.size());
   for (std::size_t i = 0; i < input.size(); ++i) {
@@ -219,6 +226,7 @@ double maximum_error(const std::vector<T>& actual,
 
 float time_cuda(const std::function<void()>& launch, int warmup,
                 int iterations) {
+  // 只对 GPU 工作计时：预热后用 CUDA event 包住多次异步 launch。
   for (int i = 0; i < warmup; ++i) launch();
   CUDA_CHECK(cudaDeviceSynchronize());
   cudaEvent_t begin = nullptr;
@@ -240,6 +248,7 @@ class TensorCoreTransform {
  public:
   TensorCoreTransform(int dim, std::size_t rows, DataType dtype)
       : dim_(dim), rows_(rows), dtype_(dtype) {
+    // 这里只为对照路径构造稠密的 H/sqrt(D) 矩阵；矩阵构造和拷贝不计入 kernel 计时。
     CUBLAS_CHECK(cublasCreate(&handle_));
     CUBLAS_CHECK(cublasSetMathMode(handle_, CUBLAS_TENSOR_OP_MATH));
     const std::size_t bytes = static_cast<std::size_t>(dim) * dim * 2;
@@ -277,8 +286,8 @@ class TensorCoreTransform {
     const cudaDataType_t data_type = dtype_ == DataType::kFloat16
                                          ? CUDA_R_16F
                                          : CUDA_R_16BF;
-    // Row-major X is interpreted as column-major X^T. H is symmetric, hence
-    // column-major H * X^T gives the row-major storage of X * H.
+    // cuBLAS 按列主序解释内存：row-major 的 X 等价于 column-major 的 X^T。
+    // 由于 H 对称，计算 H * X^T 后得到的内存布局正好对应 row-major 的 X * H。
     CUBLAS_CHECK(cublasGemmEx(
         handle_, CUBLAS_OP_N, CUBLAS_OP_N, dim_, static_cast<int>(rows_), dim_,
         &alpha, matrix_, data_type, dim_, input, data_type, dim_, &beta, output,
@@ -294,6 +303,7 @@ class TensorCoreTransform {
 };
 
 struct DeviceBuffers {
+  // 测试程序统一管理输入、变换输出、量化输出和两套 scale 缓冲区。
   void* input = nullptr;
   void* transformed = nullptr;
   void* quantized = nullptr;
@@ -312,18 +322,21 @@ struct DeviceBuffers {
 };
 
 std::vector<float> make_input(std::size_t elements) {
+  // 固定随机种子保证不同 kernel/不同运行之间使用同一组输入；
+  // 周期性放大少量元素，用来覆盖量化时的 outlier 情况。
   std::mt19937 generator(2026);
   std::normal_distribution<float> normal(0.0f, 1.0f);
   std::vector<float> input(elements);
   for (std::size_t i = 0; i < elements; ++i) {
     input[i] = normal(generator);
-    if (i % 997 == 0) input[i] *= 20.0f;  // deterministic sparse outliers
+    if (i % 997 == 0) input[i] *= 20.0f;  // 注入确定性的稀疏异常值
   }
   return input;
 }
 
 void allocate_buffers(DeviceBuffers* buffers, std::size_t elements,
                       std::size_t rows, int dim, QuantType quant) {
+  // FP16/BF16 都是 2 字节；INT4 每两个元素占一个 byte，其他量化格式每元素一个 byte。
   CUDA_CHECK(cudaMalloc(&buffers->input, elements * 2));
   CUDA_CHECK(cudaMalloc(&buffers->transformed, elements * 2));
   if (quant != QuantType::kNone) {
@@ -354,6 +367,8 @@ double download_error(void* device_output, const std::vector<float>& reference) 
 
 void check_fused_quant(DeviceBuffers* buffers, std::size_t rows, int dim,
                        DataType dtype, QuantType quant, std::uint32_t seed) {
+  // 同时运行融合路径和显式的“fast transform + standalone quantize”，
+  // 比较量化 bytes 及每行 scale，验证融合没有改变语义。
   const std::size_t quant_bytes =
       quant == QuantType::kInt4 ? rows * dim / 2 : rows * dim;
   CUDA_CHECK(hadamard::launch_fused_quant(
@@ -407,11 +422,13 @@ void append_csv(const std::string& path, const std::string& kernel,
 
 double effective_bandwidth(std::size_t input_bytes, std::size_t output_bytes,
                            float milliseconds) {
+  // 这是按理论最少输入+输出字节数计算的 effective 带宽，不是 profiler 的 DRAM 带宽。
   return static_cast<double>(input_bytes + output_bytes) /
          (milliseconds * 1.0e6);
 }
 
 void run_case(const Options& options, bool verbose) {
+  // 一个 case 同时负责：准备输入、正确性验证、性能计时和可选 CSV 记录。
   const std::size_t rows = static_cast<std::size_t>(options.batch) *
                            options.sequence * options.heads;
   const std::size_t elements = rows * options.head_dim;
@@ -426,6 +443,7 @@ void run_case(const Options& options, bool verbose) {
   auto reference = rounded;
   cpu_fht(reference, rows, options.head_dim, options.sign_seed);
 
+  // 先验证快速 warp FHT，再验证共享内存基线。
   CUDA_CHECK(hadamard::launch_fast(buffers.input, buffers.transformed, rows,
                                    options.head_dim, options.dtype,
                                    options.sign_seed, nullptr));
@@ -457,6 +475,7 @@ void run_case(const Options& options, bool verbose) {
     check_fused_quant(&buffers, rows, options.head_dim, options.dtype,
                       options.quant, options.sign_seed);
 
+  // 变换路径的计时只包含 kernel launch，不包含分配、拷贝和 CPU 参考计算。
   const std::size_t tensor_bytes = elements * 2;
   const float fast_ms = time_cuda(
       [&] {
@@ -520,8 +539,7 @@ void run_case(const Options& options, bool verbose) {
                options, rows, fused_ms, fused_gbps);
   }
 
-  // Random signs are a separate diagonal operation. The dense comparison only
-  // represents the plain normalized Hadamard transform.
+  // 随机符号是额外的对角操作；稠密 Tensor Core 对照只实现不带随机符号的纯 Hadamard。
   if (options.tensor_core && options.sign_seed == 0) {
     TensorCoreTransform tensor_core(options.head_dim, rows, options.dtype);
     tensor_core.launch(buffers.input, buffers.transformed);
@@ -550,6 +568,7 @@ void run_case(const Options& options, bool verbose) {
 }
 
 void self_test(const Options& base) {
+  // 用 37 行刻意覆盖非 8 倍数的尾部 block，检查越界 warp 是否正确退出。
   int cases = 0;
   for (const DataType dtype : {DataType::kFloat16, DataType::kBFloat16}) {
     for (const int dim : {64, 128, 256}) {

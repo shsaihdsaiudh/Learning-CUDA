@@ -1,5 +1,6 @@
 CUDA_HOME ?= /usr/local/cuda
 NVCC ?= $(CUDA_HOME)/bin/nvcc
+# 默认生成 sm_80，也可以通过 CUDA_ARCH=120 等参数覆盖。
 CUDA_ARCH ?= 80
 BUILD_DIR ?= build
 CUBLAS_ROOT ?= $(CUDA_HOME)
@@ -13,6 +14,7 @@ LD_FLAGS := -L$(CUBLAS_ROOT)/lib64 -L$(CUBLAS_ROOT)/lib \
 
 .PHONY: all test benchmark clean
 
+# 默认目标只构建 benchmark 可执行文件。
 all: $(BUILD_DIR)/hadamard_bench
 
 $(BUILD_DIR):
@@ -30,6 +32,7 @@ $(BUILD_DIR)/hadamard_bench: $(BUILD_DIR)/hadamard.o $(BUILD_DIR)/main.o
 test: $(BUILD_DIR)/hadamard_bench
 	./$(BUILD_DIR)/hadamard_bench --self-test
 
+# benchmark 脚本会清空并重新生成 results/performance.csv。
 benchmark: $(BUILD_DIR)/hadamard_bench
 	./scripts/run_benchmarks.sh
 
