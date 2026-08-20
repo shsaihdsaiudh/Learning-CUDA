@@ -1,0 +1,9 @@
+build/
+results/fixtures/
+results/profile_fixture/
+results/profile_*/
+results/**/*.lpq
+results/**/dequantized.bin
+results/*.ncu-rep
+results/*.nsys-rep
+results/*.sqlite

@@ -89,6 +89,9 @@ output[i, j] = input[i, j] * rsqrt(mean_square + eps) * weight[j]
 - [Hadamard 变换加速（CUDA）](projects/hadamard_cuda/README.md)：支持
   FP16/BF16、D=64/128/256、FP8 E4M3/INT8/INT4 融合量化，并包含
   Tensor Core 对照、正确性测试、性能日志及中文总结报告。
+- [MXFP8/NVFP4 低精度模拟与反量化（CUDA）](projects/low_precision_quant/README.md)：
+  在普通 CUDA GPU 上实现 E4M3/E8M0/E2M1 软件编码、MXFP8/NVFP4 缩放、
+  packed FP4、反量化、文件 I/O、误差统计与性能测试。
 
 ## 编译与运行
 
