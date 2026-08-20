@@ -7,6 +7,8 @@
 
 namespace lpq {
 
+// 文件格式编号与 host 端配置一一对应；不要随意调整已有编号，否则会破坏
+// quantized.lpq 的兼容性。
 enum class Format : std::uint32_t { kMxfp8 = 1, kNvfp4 = 2 };
 enum class InputType : std::uint32_t { kFp16 = 1, kFp32 = 2 };
 enum class OutputType : std::uint32_t { kFp16 = 1, kBf16 = 2, kFp32 = 3 };
@@ -17,20 +19,27 @@ struct QuantConfig {
   Format format = Format::kMxfp8;
   ScaleMode scale_mode = ScaleMode::kBlock;
   Rounding rounding = Rounding::kNearest;
+  // 最后一个不足 block_size 的分组也按实际存在的元素计算 amax。
   int block_size = 32;
+  // 随机舍入使用 seed 和元素线性下标生成确定性随机数。
   std::uint64_t stochastic_seed = 2026;
 };
 
-// Number of bytes occupied by the actual low-precision values. NVFP4 uses
-// ceil(n/2) bytes, with element 2*i in the low nibble and 2*i+1 in the high.
+// 返回低精度元素本身占用的字节数。MXFP8 每个元素 1 字节；NVFP4 每两个元素
+// 共用 1 字节，元素 2*i 放低 nibble，元素 2*i+1 放高 nibble。
 std::size_t packed_bytes(std::size_t num_elements, Format format);
+
+// 返回 scale byte 的数量。tensor 模式始终只有一个局部 scale，block 模式按
+// ceil(num_elements / block_size) 分配。
 std::size_t scale_count(std::size_t num_elements, const QuantConfig& config);
+
+// 返回反量化输出中每个元素的字节数：FP16/BF16 为 2，FP32 为 4。
 std::size_t output_type_size(OutputType type);
 
-// scratch_amax is one device float used by tensor-wide reductions. The scale
-// array contains raw E8M0 bytes for MXFP8 or raw E4M3 bytes for NVFP4.
-// global_scale is written as 1 for MXFP8 and as the second-level FP32 scale for
-// NVFP4. All functions enqueue work on stream and do not synchronize.
+// scratch_amax 是 tensor-wide 归约使用的单个 device float；调用方需要为它分配
+// 临时空间。scales 对 MXFP8 保存原始 E8M0 byte，对 NVFP4 保存原始 E4M3 byte。
+// global_scale 对 MXFP8 写入 1，对 NVFP4 写入第二级 FP32 scale。
+// 所有函数只把 kernel 排入 stream，不主动同步；异步错误由调用方检查。
 cudaError_t launch_quantize(const void* input, InputType input_type,
                             std::uint8_t* packed, std::uint8_t* scales,
                             float* global_scale, float* scratch_amax,
@@ -45,9 +54,8 @@ cudaError_t launch_dequantize(const std::uint8_t* packed,
                               const QuantConfig& config,
                               cudaStream_t stream);
 
-// Host/device format helpers are exposed for exact-format tests and file
-// inspection tools. NaN encodings are decoded as NaN; quantizers saturate
-// finite overflow to the largest finite value.
+// 这些 host/device 辅助函数用于逐 byte 精确测试和文件检查工具。NaN 编码解码为
+// NaN；有限值溢出时量化器饱和到对应格式的最大有限值。
 __host__ __device__ float decode_e4m3(std::uint8_t bits);
 __host__ __device__ float decode_e8m0(std::uint8_t bits);
 __host__ __device__ float decode_e2m1(std::uint8_t bits);

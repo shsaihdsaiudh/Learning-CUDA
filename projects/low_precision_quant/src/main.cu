@@ -25,6 +25,8 @@ namespace fs = std::filesystem;
 
 namespace {
 
+// CUDA API 默认只返回错误码；CLI 在这里统一转成带调用表达式的异常，便于
+// 文件读写、warmup 和计时流程复用同一套错误处理。
 #define CUDA_CHECK(call)                                                     \
   do {                                                                       \
     const cudaError_t error__ = (call);                                      \
@@ -34,6 +36,7 @@ namespace {
   } while (0)
 
 struct TensorInput {
+  // bytes 保留文件中的原始 little-endian payload，reference 用于 CPU 端误差统计。
   std::int64_t rows = 0;
   std::int64_t cols = 0;
   lpq::InputType type = lpq::InputType::kFp32;
@@ -54,6 +57,7 @@ struct Metrics {
 };
 
 struct RunResult {
+  // 这些字段分别对应量化文件的 payload、反量化输出和 CUDA event 计时结果。
   std::vector<std::uint8_t> packed;
   std::vector<std::uint8_t> scales;
   std::vector<std::uint8_t> output;
@@ -64,29 +68,32 @@ struct RunResult {
 };
 
 #pragma pack(push, 1)
+// quantized.lpq 的固定 88-byte little-endian header。payload 顺序是 header、
+// packed values、scale bytes；字段顺序必须与 tests/validate_outputs.py 保持一致。
 struct QuantFileHeader {
-  char magic[8];
-  std::uint32_t version;
-  std::uint32_t header_bytes;
-  std::uint32_t format;
-  std::uint32_t scale_mode;
-  std::uint32_t rounding;
-  std::uint32_t input_type;
-  std::uint64_t rows;
+  char magic[8];                 // 固定为 "LPQBIN1"，末尾补零。
+  std::uint32_t version;         // 文件格式版本。
+  std::uint32_t header_bytes;    // 当前值为 88，便于未来扩展头部。
+  std::uint32_t format;          // 1=MXFP8，2=NVFP4。
+  std::uint32_t scale_mode;      // 1=tensor，2=block。
+  std::uint32_t rounding;        // 1=nearest，2=stochastic。
+  std::uint32_t input_type;      // 输入 dtype 编号。
+  std::uint64_t rows;            // 原始二维 shape。
   std::uint64_t cols;
-  std::uint64_t num_elements;
-  std::uint32_t block_size;
-  std::uint32_t scale_encoding;
-  std::uint64_t packed_bytes;
-  std::uint64_t scale_count;
-  float global_scale;
-  std::uint32_t reserved;
+  std::uint64_t num_elements;    // rows * cols。
+  std::uint32_t block_size;      // 逻辑 scale 分组长度。
+  std::uint32_t scale_encoding;  // 1=E8M0，2=E4M3。
+  std::uint64_t packed_bytes;    // packed values 的字节数。
+  std::uint64_t scale_count;     // scale byte 数量。
+  float global_scale;            // NVFP4 第二级 scale，MXFP8 固定为 1。
+  std::uint32_t reserved;        // 保留字段，当前写入 0。
 };
 #pragma pack(pop)
 
 static_assert(sizeof(QuantFileHeader) == 88,
               "quantized file header must have a stable layout");
 
+// 简单的 RAII device buffer，保证异常退出时也会释放 cudaMalloc 得到的内存。
 class DeviceBuffer {
  public:
   explicit DeviceBuffer(std::size_t bytes) : bytes_(bytes) {
@@ -104,6 +111,7 @@ class DeviceBuffer {
   std::size_t bytes_ = 0;
 };
 
+// CUDA event 只用于 kernel 区间计时，避免把 H2D/D2H、分配和文件 I/O 算进去。
 class Event {
  public:
   Event() { CUDA_CHECK(cudaEventCreate(&event_)); }
@@ -115,6 +123,7 @@ class Event {
 };
 
 std::string trim(std::string value) {
+  // 输入格式很小，使用轻量字符串解析即可，不额外引入 TOML/二进制格式依赖。
   const auto first = value.find_first_not_of(" \t\r\n");
   if (first == std::string::npos) return {};
   const auto last = value.find_last_not_of(" \t\r\n");
@@ -122,6 +131,7 @@ std::string trim(std::string value) {
 }
 
 std::string unquote(std::string value) {
+  // 配置值允许使用单引号或双引号；去引号后统一按裸字符串处理。
   value = trim(value);
   if (value.size() >= 2 &&
       ((value.front() == '"' && value.back() == '"') ||
@@ -132,6 +142,8 @@ std::string unquote(std::string value) {
 
 std::map<std::string, std::string> parse_key_values(const std::string& text,
                                                      char delimiter) {
+  // 同一个解析器同时处理 tensor header 的 key: value 和 TOML 风格的 key=value。
+  // 这里只读取项目需要的标量字段，方括号 section 名称直接跳过。
   std::map<std::string, std::string> values;
   std::istringstream stream(text);
   std::string line;
@@ -148,6 +160,7 @@ std::map<std::string, std::string> parse_key_values(const std::string& text,
 }
 
 std::vector<std::uint8_t> read_file(const fs::path& path) {
+  // 先一次性读入，后续既要解析文本头，也要把二进制 payload 原样送到 GPU。
   std::ifstream input(path, std::ios::binary);
   if (!input) throw std::runtime_error("cannot open input: " + path.string());
   input.seekg(0, std::ios::end);
@@ -162,6 +175,8 @@ std::vector<std::uint8_t> read_file(const fs::path& path) {
 }
 
 TensorInput load_tensor(const fs::path& path) {
+  // 输入文件是 ASCII header + little-endian 原始数据。这里同时构造 GPU 使用的
+  // bytes 和 CPU 误差统计使用的 FP32 reference，避免重复读取文件。
   const auto file = read_file(path);
   const std::string marker = "[data]";
   const auto marker_it = std::search(file.begin(), file.end(), marker.begin(),
@@ -202,6 +217,7 @@ TensorInput load_tensor(const fs::path& path) {
     throw std::runtime_error("dtype must be fp32 or fp16");
   const std::size_t element_size =
       tensor.type == lpq::InputType::kFp32 ? sizeof(float) : sizeof(__half);
+  // header 中的 shape 决定 payload 的精确字节数，防止截断或多余数据被静默接受。
   const std::size_t expected = static_cast<std::size_t>(count) * element_size;
   if (file.size() - payload_offset != expected) {
     std::ostringstream message;
@@ -214,6 +230,7 @@ TensorInput load_tensor(const fs::path& path) {
   if (tensor.type == lpq::InputType::kFp32) {
     std::memcpy(tensor.reference.data(), tensor.bytes.data(), expected);
   } else {
+    // 文件里的 FP16 先转成 FP32 reference；GPU 仍保留原始 FP16 bytes 作为输入。
     for (std::size_t i = 0; i < count; ++i) {
       __half value;
       std::memcpy(&value, tensor.bytes.data() + i * sizeof(value),
@@ -222,6 +239,7 @@ TensorInput load_tensor(const fs::path& path) {
     }
   }
   for (const float value : tensor.reference) {
+    // NaN/Inf 会让误差指标失去意义，因此在 launch 前明确拒绝。
     if (!std::isfinite(value))
       throw std::runtime_error("input contains NaN or infinity");
   }
@@ -229,6 +247,8 @@ TensorInput load_tensor(const fs::path& path) {
 }
 
 AppConfig load_config(const fs::path& path) {
+  // 配置解析阶段把字符串枚举转换为公共 API 的强类型，后续 CUDA 路径不再处理
+  // 拼写错误或默认值。
   const auto bytes = read_file(path);
   const std::string text(reinterpret_cast<const char*>(bytes.data()),
                          bytes.size());
@@ -288,6 +308,8 @@ AppConfig load_config(const fs::path& path) {
 
 std::vector<float> output_to_float(const std::vector<std::uint8_t>& output,
                                    lpq::OutputType type, std::size_t count) {
+  // 统一转为 FP32 计算 MAE/MSE；输出文件本身仍保留用户指定的 FP16/BF16/FP32
+  // 存储格式。
   std::vector<float> result(count);
   if (type == lpq::OutputType::kFp32) {
     std::memcpy(result.data(), output.data(), count * sizeof(float));
@@ -298,6 +320,7 @@ std::vector<float> output_to_float(const std::vector<std::uint8_t>& output,
       result[i] = __half2float(value);
     }
   } else {
+    // BF16 只需把 16-bit sign/exponent/mantissa 高位放回 FP32 的高 16 bit。
     for (std::size_t i = 0; i < count; ++i) {
       std::uint16_t bits;
       std::memcpy(&bits, output.data() + i * sizeof(bits), sizeof(bits));
@@ -310,6 +333,8 @@ std::vector<float> output_to_float(const std::vector<std::uint8_t>& output,
 
 RunResult run_cuda(const TensorInput& tensor, const AppConfig& config,
                    int warmup, int iterations) {
+  // 一次 run 负责完整的 device 生命周期：分配缓冲区、预热、分别计时量化与
+  // 反量化，最后拷回 payload 和结果。所有公共 launch 都使用默认 stream。
   if (warmup < 0 || iterations <= 0)
     throw std::runtime_error("warmup must be >= 0 and iterations must be > 0");
   const std::size_t count = tensor.reference.size();
@@ -328,6 +353,7 @@ RunResult run_cuda(const TensorInput& tensor, const AppConfig& config,
                         cudaMemcpyHostToDevice));
 
   auto quantize = [&] {
+    // lambda 让 warmup 和正式计时使用完全相同的 kernel 序列。
     CUDA_CHECK(lpq::launch_quantize(
         d_input.get(), tensor.type,
         static_cast<std::uint8_t*>(d_packed.get()),
@@ -348,6 +374,7 @@ RunResult run_cuda(const TensorInput& tensor, const AppConfig& config,
   }
   CUDA_CHECK(cudaDeviceSynchronize());
 
+  // event 记录的是 GPU 时间；每次结果除以 iterations，得到单次平均 kernel 时间。
   Event start;
   Event stop;
   CUDA_CHECK(cudaEventRecord(start));
@@ -385,6 +412,8 @@ RunResult run_cuda(const TensorInput& tensor, const AppConfig& config,
 
 Metrics compute_metrics(const std::vector<float>& reference,
                         const std::vector<float>& actual) {
+  // 用 long double 累加，减少大张量上 MAE/MSE 的 CPU 累加误差；输出指标仍为
+  // JSON 可读的 double。
   if (reference.size() != actual.size() || reference.empty())
     throw std::runtime_error("invalid arrays for error metrics");
   Metrics metrics;
@@ -420,6 +449,7 @@ std::string rounding_name(lpq::Rounding rounding) {
 }
 
 void write_binary(const fs::path& path, const void* data, std::size_t bytes) {
+  // dequantized.bin 不带 header，调用方需根据 metrics.json 中的 output_type 解释。
   std::ofstream output(path, std::ios::binary);
   if (!output) throw std::runtime_error("cannot create " + path.string());
   output.write(static_cast<const char*>(data), bytes);
@@ -428,6 +458,8 @@ void write_binary(const fs::path& path, const void* data, std::size_t bytes) {
 
 void save_quantized(const fs::path& path, const TensorInput& tensor,
                     const AppConfig& config, const RunResult& result) {
+  // 文件采用当前主机的 little-endian 布局，与测试脚本约定的 88-byte struct 对齐。
+  // 写入时不包含 header 之外的 padding，便于按 packed_bytes/scale_count 定位。
   QuantFileHeader header{};
   std::memcpy(header.magic, "LPQBIN1", 7);
   header.version = 1;
@@ -456,6 +488,7 @@ void save_quantized(const fs::path& path, const TensorInput& tensor,
 }
 
 std::string json_escape(const std::string& value) {
+  // metrics.json 当前只需要转义字符串中的双引号和反斜杠。
   std::string result;
   for (const char c : value) {
     if (c == '"' || c == '\\') result.push_back('\\');
@@ -468,6 +501,8 @@ void save_log(const fs::path& path, const TensorInput& tensor,
               const AppConfig& config, const RunResult& result,
               const Metrics& metrics, int warmup, int iterations,
               const cudaDeviceProp& device) {
+  // 有效带宽按算法需要搬运的最少字节数估算，不等同于 profiler 报告的 DRAM 带宽。
+  // NVFP4 的 global_scale 是额外的 4-byte payload，MXFP8 的 global_scale=1 不计入。
   const double input_bytes = tensor.bytes.size();
   const double payload_bytes = result.packed.size() + result.scales.size() +
                                (config.quant.format == lpq::Format::kNvfp4
@@ -513,6 +548,7 @@ void save_log(const fs::path& path, const TensorInput& tensor,
 
 TensorInput make_tensor(std::vector<float> values, std::int64_t rows,
                         std::int64_t cols) {
+  // 自测数据已经是 FP32，直接复制为 device 输入字节并保留同一份 reference。
   TensorInput tensor;
   tensor.rows = rows;
   tensor.cols = cols;
@@ -526,6 +562,8 @@ TensorInput make_tensor(std::vector<float> values, std::int64_t rows,
 bool self_test_case(const std::string& distribution, lpq::Format format,
                     lpq::ScaleMode scale_mode,
                     const std::vector<float>& values) {
+  // 覆盖一种分布、格式和 scale 模式，检查输出有限、packed 长度正确且误差在
+  // 该格式的预期范围内。
   AppConfig config;
   config.quant.format = format;
   config.quant.scale_mode = scale_mode;
@@ -550,6 +588,8 @@ bool self_test_case(const std::string& distribution, lpq::Format format,
 }
 
 int self_test() {
+  // 自测顺序：先验证格式常量，再验证固定 byte 布局，最后跑分布/模式矩阵和
+  // stochastic rounding 的可复现性。
   if (lpq::decode_e4m3(0x7e) != 448.0f ||
       lpq::decode_e4m3(0x01) != std::ldexp(1.0f, -9) ||
       lpq::decode_e8m0(127) != 1.0f || lpq::decode_e2m1(7) != 6.0f ||
@@ -569,6 +609,7 @@ int self_test() {
   mx_exact_values[4] = -448.0f;
   const auto mx_exact =
       run_cuda(make_tensor(mx_exact_values, 1, 32), mx_exact_config, 0, 1);
+  // 32 元素 block 的 E8M0 scale=1，前几个 byte 对应 0、1、-1、448、-448。
   const bool mx_layout =
       mx_exact.scales == std::vector<std::uint8_t>{127} &&
       mx_exact.packed[0] == 0x00 && mx_exact.packed[1] == 0x38 &&
@@ -591,6 +632,7 @@ int self_test() {
       run_cuda(make_tensor(nv_exact_values, 1, 16), nv_exact_config, 0, 1);
   const std::vector<std::uint8_t> expected_nv_packed = {
       0x10, 0x32, 0x54, 0x76, 0x90, 0xba, 0xdc, 0xfe};
+  // 16 个 NVFP4 元素按两个一组打包，正负 code 的 nibble 顺序也在这里锁定。
   const bool nv_layout =
       nv_exact.scales == std::vector<std::uint8_t>{0x7e} &&
       nv_exact.packed == expected_nv_packed &&
@@ -611,6 +653,7 @@ int self_test() {
     normal_values[i] = normal(generator);
     outlier_values[i] = normal(generator) * 0.1f;
   }
+  // 稀疏异常值用于观察 block scaling 是否把异常影响限制在局部分组内。
   for (std::size_t i = 0; i < count; i += 97)
     outlier_values[i] = (i & 1) == 0 ? 12.0f : -9.0f;
   bool pass = mx_layout && nv_layout;
@@ -630,6 +673,7 @@ int self_test() {
   stochastic.quant.block_size = 16;
   stochastic.quant.rounding = lpq::Rounding::kStochastic;
   stochastic.output_type = lpq::OutputType::kFp32;
+  // 同一输入和 seed 连续运行两次，packed/scales 必须逐 byte 相同。
   const auto stochastic_tensor = make_tensor(uniform_values, 7, 137);
   const auto stochastic_a = run_cuda(stochastic_tensor, stochastic, 0, 1);
   const auto stochastic_b = run_cuda(stochastic_tensor, stochastic, 0, 1);
@@ -643,6 +687,7 @@ int self_test() {
 }
 
 void usage(const char* program) {
+  // CLI 只有两条路径：运行一次量化实验，或执行不写文件的内置自测。
   std::cout
       << "Usage:\n  " << program
       << " --input tensor.bin --config quant.toml --output-dir results "
@@ -653,6 +698,7 @@ void usage(const char* program) {
 }  // namespace
 
 int main(int argc, char** argv) {
+  // main 只编排输入解析、CUDA 运行和结果落盘；量化算法位于 low_precision.cu。
   try {
     fs::path input_path;
     fs::path config_path;
@@ -661,6 +707,7 @@ int main(int argc, char** argv) {
     int iterations = 100;
     bool run_self_test = false;
     for (int i = 1; i < argc; ++i) {
+      // 选项采用显式顺序解析，数值选项的缺失值在这里立即报错。
       const std::string argument = argv[i];
       auto value = [&](const char* option) {
         if (++i >= argc)

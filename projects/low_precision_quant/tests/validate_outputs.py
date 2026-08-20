@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Validate LPQ header/layout and the raw dequantized output size."""
+"""校验 LPQ header/layout，以及反量化原始输出的字节数和指标字段。"""
 
 import argparse
 import json
@@ -11,6 +11,7 @@ HEADER = struct.Struct("<8s6I3Q2I2QfI")
 
 
 def main():
+    """检查量化文件长度、格式编号、packed 大小和 metrics.json 的基本完整性。"""
     parser = argparse.ArgumentParser()
     parser.add_argument("--run-dir", type=Path, required=True)
     parser.add_argument("--elements", type=int, required=True)
@@ -19,6 +20,7 @@ def main():
     args = parser.parse_args()
 
     quantized = (args.run_dir / "quantized.lpq").read_bytes()
+    # Struct 格式必须与 main.cu 中的 88-byte packed header 保持同步。
     fields = HEADER.unpack_from(quantized)
     magic, version, header_bytes, fmt = fields[:4]
     packed_bytes, scale_count = fields[12], fields[13]
