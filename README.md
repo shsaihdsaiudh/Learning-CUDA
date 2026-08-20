@@ -84,6 +84,12 @@ output[i, j] = input[i, j] * rsqrt(mean_square + eps) * weight[j]
 
 在 InfiniTensor 开源社区作业页面提交 GitHub 链接，无需提交 PR，无需重复提交，评分将以截止日期前的最新提交为准。详细提交方式可见作业提交页面。
 
+## 2026 夏季项目
+
+- [Hadamard 变换加速（CUDA）](projects/hadamard_cuda/README.md)：支持
+  FP16/BF16、D=64/128/256、FP8 E4M3/INT8/INT4 融合量化，并包含
+  Tensor Core 对照、正确性测试、性能日志及中文总结报告。
+
 ## 编译与运行
 
 代码编译与运行可以使用提供的 `Makefile`。
