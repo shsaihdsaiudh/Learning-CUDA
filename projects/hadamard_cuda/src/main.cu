@@ -54,6 +54,7 @@ struct Options {
   int head_dim = 128;
   int warmup = 20;
   int iterations = 200;
+  int rounds = 5;
   DataType dtype = DataType::kFloat16;
   std::uint32_t sign_seed = 0;
   QuantType quant = QuantType::kInt4;
@@ -69,7 +70,7 @@ void usage(const char* program) {
       << "  --batch N --seq N --heads N --dim {64,128,256}\n"
       << "  --dtype {fp16,bf16} --quant {none,fp8,int8,int4}\n"
       << "  --seed N             Enable deterministic random signs (0=off)\n"
-      << "  --warmup N --iters N --csv PATH\n"
+      << "  --warmup N --iters N --rounds N --csv PATH\n"
       << "  --no-tensor-core     Skip cuBLAS Tensor Core comparison\n"
       << "  --self-test          Test all dimensions, dtypes, and quantizers\n";
 }
@@ -88,6 +89,7 @@ Options parse_options(int argc, char** argv) {
     else if (arg == "--dim") options.head_dim = std::stoi(value(i));
     else if (arg == "--warmup") options.warmup = std::stoi(value(i));
     else if (arg == "--iters") options.iterations = std::stoi(value(i));
+    else if (arg == "--rounds") options.rounds = std::stoi(value(i));
     else if (arg == "--seed") options.sign_seed = std::stoul(value(i));
     else if (arg == "--csv") options.csv_path = value(i);
     else if (arg == "--dtype") {
@@ -121,6 +123,8 @@ Options parse_options(int argc, char** argv) {
     throw std::invalid_argument("dim must be 64, 128, or 256");
   if (options.warmup < 0 || options.iterations <= 0)
     throw std::invalid_argument("warmup must be non-negative; iters positive");
+  if (options.rounds <= 0)
+    throw std::invalid_argument("rounds must be positive");
   return options;
 }
 
@@ -244,6 +248,18 @@ float time_cuda(const std::function<void()>& launch, int warmup,
   return elapsed / iterations;
 }
 
+float time_cuda_median(const std::function<void()>& launch, int warmup,
+                       int iterations, int rounds) {
+  // 正式计时使用多轮独立测量并取中位数，抑制 boost clock、温度和其他进程
+  // 造成的单次离群值；rounds=1 时退化为单轮平均。
+  std::vector<float> samples(static_cast<std::size_t>(rounds));
+  for (int round = 0; round < rounds; ++round)
+    samples[static_cast<std::size_t>(round)] =
+        time_cuda(launch, warmup, iterations);
+  std::sort(samples.begin(), samples.end());
+  return samples[static_cast<std::size_t>(rounds / 2)];
+}
+
 class TensorCoreTransform {
  public:
   TensorCoreTransform(int dim, std::size_t rows, DataType dtype)
@@ -257,10 +273,16 @@ class TensorCoreTransform {
     const float normalization = 1.0f / std::sqrt(static_cast<float>(dim));
     for (int row = 0; row < dim; ++row) {
       for (int column = 0; column < dim; ++column) {
+        // Sylvester 构造：元素符号为 (-1)^popcount(row & column)。
+        // 用 XOR 折叠求奇偶，避免 GCC 专有内建，保持 MSVC 可移植。
+        unsigned parity_bits = static_cast<unsigned>(row & column);
+        parity_bits ^= parity_bits >> 16;
+        parity_bits ^= parity_bits >> 8;
+        parity_bits ^= parity_bits >> 4;
+        parity_bits ^= parity_bits >> 2;
+        parity_bits ^= parity_bits >> 1;
         matrix_float[static_cast<std::size_t>(row) * dim + column] =
-            (__builtin_parity(static_cast<unsigned>(row & column)) ? -1.0f
-                                                                   : 1.0f) *
-            normalization;
+            ((parity_bits & 1u) ? -1.0f : 1.0f) * normalization;
       }
     }
     std::vector<float> unused;
@@ -477,20 +499,20 @@ void run_case(const Options& options, bool verbose) {
 
   // 变换路径的计时只包含 kernel launch，不包含分配、拷贝和 CPU 参考计算。
   const std::size_t tensor_bytes = elements * 2;
-  const float fast_ms = time_cuda(
+  const float fast_ms = time_cuda_median(
       [&] {
         CUDA_CHECK(hadamard::launch_fast(
             buffers.input, buffers.transformed, rows, options.head_dim,
             options.dtype, options.sign_seed, nullptr));
       },
-      options.warmup, options.iterations);
-  const float baseline_ms = time_cuda(
+      options.warmup, options.iterations, options.rounds);
+  const float baseline_ms = time_cuda_median(
       [&] {
         CUDA_CHECK(hadamard::launch_baseline(
             buffers.input, buffers.transformed, rows, options.head_dim,
             options.dtype, options.sign_seed, nullptr));
       },
-      options.warmup, options.iterations);
+      options.warmup, options.iterations, options.rounds);
 
   const double fast_gbps =
       effective_bandwidth(tensor_bytes, tensor_bytes, fast_ms);
@@ -519,14 +541,14 @@ void run_case(const Options& options, bool verbose) {
   if (options.quant != QuantType::kNone) {
     const std::size_t quant_bytes =
         options.quant == QuantType::kInt4 ? elements / 2 : elements;
-    const float fused_ms = time_cuda(
+    const float fused_ms = time_cuda_median(
         [&] {
           CUDA_CHECK(hadamard::launch_fused_quant(
               buffers.input, buffers.quantized, buffers.scales, rows,
               options.head_dim, options.dtype, options.quant,
               options.sign_seed, nullptr));
         },
-        options.warmup, options.iterations);
+        options.warmup, options.iterations, options.rounds);
     const double fused_gbps = effective_bandwidth(
         tensor_bytes, quant_bytes + rows * sizeof(float), fused_ms);
     if (verbose)
@@ -551,9 +573,9 @@ void run_case(const Options& options, bool verbose) {
     if (tensor_error >= tolerance)
       throw std::runtime_error("Tensor Core result exceeded tolerance: " +
                                std::to_string(tensor_error));
-    const float tensor_ms = time_cuda(
+    const float tensor_ms = time_cuda_median(
         [&] { tensor_core.launch(buffers.input, buffers.transformed); },
-        options.warmup, options.iterations);
+        options.warmup, options.iterations, options.rounds);
     const double tensor_gbps =
         effective_bandwidth(tensor_bytes, tensor_bytes, tensor_ms);
     if (verbose)

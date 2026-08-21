@@ -70,7 +70,8 @@ ctest --test-dir build --output-on-failure
 ```
 
 计时只覆盖 GPU 工作，使用 CUDA events；分配、H2D/D2H、CPU 参考和 Tensor
-Core Hadamard 矩阵构造均不计入。`effective_GBps` 按最少的输入+输出字节计算，
+Core Hadamard 矩阵构造均不计入。默认进行 `--rounds 5` 轮独立测量并取中位数，
+抑制 boost clock 波动造成的离群值。`effective_GBps` 按最少的输入+输出字节计算，
 不是 DRAM profiler 实测带宽。
 
 可用 `--seed N` 融合一个确定性的随机 ±1 对角矩阵，计算 `H D_sign x`；seed=0
@@ -88,6 +89,12 @@ Core Hadamard 矩阵构造均不计入。`effective_GBps` 按最少的输入+输
 前者采集一个 `warp_fht_kernel` launch 的完整指标，后者采集 CUDA 与 cuBLAS
 timeline。脚本输出到 `results/`，不会把 profiler 启动开销混入程序报告的
 CUDA-event 时间。
+
+注意：WSL2 的半虚拟化 GPU 不支持性能计数器与 kernel 级轨迹（ncu 报
+`ERR_NVGPUCTRPERM`、nsys 无 kernel 数据），请在 Windows 宿主机或原生 Linux
+上运行；原生 Linux 下如遇 `ERR_NVGPUCTRPERM` 则是权限问题，需 root 或调整
+`NVreg_RestrictProfilingToAdminUsers`。受限环境下的实测记录与替代分析见
+报告第 8 节。
 
 详细设计、实测结果和后续方向见 [中文总结报告](docs/report.zh-CN.md)。
 
