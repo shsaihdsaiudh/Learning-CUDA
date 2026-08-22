@@ -6,7 +6,8 @@
 打包、解包和 FP16/BF16/FP32 反量化。基础路径没有使用 CUDA 原生 FP8/FP4 类型、
 Tensor Core、Transformer Engine 或 cuDNN，因而不以 Hopper/Blackwell 为前提。
 代码已为 SM75（T4）成功编译；本文实测机器为 NVIDIA GeForce RTX 5060 Ti，
-CUDA 12.9，编译目标 SM120，但仍运行相同的软件模拟 kernel。
+CUDA 12.9，编译目标 SM120，但仍运行相同的软件模拟 kernel；基于原生硬件指令
+与 cuBLASLt 的对照路径见第 9 节。
 
 格式语义主要依据 OCP 的
 [Microscaling Formats (MX) v1.0](https://www.opencompute.org/documents/ocp-microscaling-formats-mx-v1-0-spec-final-pdf)
@@ -167,8 +168,10 @@ BF16/FP16 输出和 35 元素 NVFP4 的 18-byte packed payload。
 ## 7. Nsight 与限制
 
 仓库提供 `profile_ncu.sh`（限定一个 dequantize kernel launch）和
-`profile_nsys.sh`（CUDA timeline）脚本。本次环境没有安装 `ncu/nsys`，因此不
-虚构 profiler 指标；上表全部来自 CUDA event。安装 Nsight 后应重点检查：
+`profile_nsys.sh`（CUDA timeline）脚本。本机 WSL2 环境下 `ncu` 的性能
+计数器被 Windows 驱动侧拒绝（`ERR_NVGPUCTRPERM`，root 下相同），无法
+采样；`nsys` 可用，已完成的 timeline 分析见第 8 节。安装原生 Linux 版
+Nsight Compute 后应重点检查：
 
 - dequantize 的 global load/store throughput 和 load efficiency；
 - NVFP4 packed load 是否形成连续 transaction；
@@ -176,12 +179,247 @@ BF16/FP16 输出和 35 元素 NVFP4 的 18-byte packed payload。
 - 多 kernel 之间的 launch gap，以及小张量是否应做融合。
 
 当前实现是一维连续 block scaling，不包含 Transformer Engine 权重使用的可选
-16×16 二维 scale layout，也没有原生 Blackwell Tensor Core 对照。其他限制包括：
+16×16 二维 scale layout。其他限制包括：
 E4M3 编码二分查找仍偏计算密集；tensor amax 使用单个 global atomic 目标；磁盘
-header 尚未做跨大端主机转换。
+header 尚未做跨大端主机转换。原生 Blackwell Tensor Core 对照已在第 9 节补齐。
 
 后续可增加 warp-specialized block reduction、查表/整数位级 E4M3 encoder、
 scale+encode 融合、向量化 packed load/store、CUDA Graph 小张量路径，并在有
 Blackwell 的环境中与 cuDNN block scaling、CUDA Math API 或 Transformer Engine
 逐编码和逐性能对照。国产平台可在保持文件格式与 host API 不变的前提下替换
 kernel runtime 层。
+
+## 8. nsys profiling 分析
+
+本节数据来自本机真实采集，profiler 为 Nsight Systems 2025.6.3
+（`~/.local/cuda-13.2/bin/nsys`）。为让 kernel 时间信号更干净，输入改用
+4096×4096 FP32 normal 分布（`tests/generate_inputs.py --rows 4096 --cols 4096`
+生成，保存在 `results/nsys_fixture_4096/`），每种格式单独 profile，warmup 3
+次、计时 20 次：
+
+```bash
+nsys profile --trace=cuda,nvtx,osrt --force-overwrite=true \
+  -o results/nsys/mxfp8_4096 \
+  ./build/low_precision_cli --input results/nsys_fixture_4096/normal_fp32.bin \
+  --config results/nsys_fixture_4096/mxfp8_fp32.toml \
+  --output-dir results/nsys/mxfp8_run --warmup 3 --iters 20
+# NVFP4 同理，报告为 results/nsys/nvfp4_4096.nsys-rep
+```
+
+`nsys stats` 完整输出见 `results/nsys/nsys_kern_sum_mxfp8_sm120.txt` 和
+`results/nsys/nsys_kern_sum_nvfp4_sm120.txt`；下同的实例数 23 = 3 warmup +
+20 计时，平均值包含 warmup，首次迭代偏慢时以中位数为准。
+
+### MXFP8（cuda_gpu_kern_sum，每 kernel 23 个实例）
+
+| kernel | 占比 | 平均 | 中位 |
+|---|---:|---:|---:|
+| `mx_block_scale_kernel` | 75.2% | 2657.8 µs | 2581.5 µs |
+| `mx_quantize_kernel` | 14.8% | 521.9 µs | 521.6 µs |
+| `dequantize_kernel` | 10.0% | 354.7 µs | 308.4 µs |
+| `finish_global_scale_kernel` | 0.0% | 0.44 µs | 0.45 µs |
+
+量化路径三个 kernel 合计约 3.180 ms，对同次运行 CLI 的 CUDA event 计时
+`quant_kernel_ms=3.196 ms`（`results/nsys/mxfp8_run/metrics.json`）；反量化
+中位 308.4 µs 对 event 的 313.5 µs。两侧差异在 2% 以内：kernel 已到毫秒
+量级，launch 开销可以忽略，event 与 timeline 相互印证。
+
+### NVFP4（每 kernel 23 个实例）
+
+| kernel | 占比 | 平均 | 中位 |
+|---|---:|---:|---:|
+| `nv_block_scale_kernel` | 65.6% | 8701.4 µs | 7964.7 µs |
+| `dequantize_kernel` | 17.9% | 2378.5 µs | 1962.0 µs |
+| `nv_quantize_kernel` | 15.2% | 2015.2 µs | 1790.3 µs |
+| `tensor_amax_kernel` | 1.3% | 177.6 µs | 173.7 µs |
+| `finish_global_scale_kernel` | 0.0% | 0.62 µs | 0.64 µs |
+
+量化四段合计约 10.895 ms，对 event 的 `quant_kernel_ms=10.943 ms`；反量化
+平均 2378.5 µs 对 event 的 2371.9 µs，同样吻合（差异 <0.5%）。
+
+### 结论
+
+- block scale kernel 是两条路径量化阶段的瓶颈：MXFP8 中约占 84%
+  （2657.8/3180），NVFP4 中约占 80%（8701.4/10895），验证了第 6 节关于
+  NVFP4 多阶段开销主要来自 scale 流水的判断；后续优化（归约方式、
+  scale+encode 融合）应优先针对该 kernel。
+- tensor amax 只占 NVFP4 量化的约 1.6%（177.6 µs），单一 global atomic
+  目标在当前尺寸下不是瓶颈。
+- 4096×4096 下 NVFP4 反量化（2.37 ms）显著慢于 MXFP8 反量化
+  （0.31 ms），差距来自 packed nibble 的逐元素解包和两级 scale 乘法，
+  与第 6 节 1024×1024 结果的排序一致。
+- 曾尝试 `scripts/profile_ncu.sh` 采集 DRAM 吞吐与 load efficiency 等
+  计数器，但 WSL2 下性能计数器被 Windows 驱动侧拒绝
+  （`ERR_NVGPUCTRPERM`，root 相同），ncu 无法采样；本节以 nsys
+  timeline 代替，第 7 节列出的计数器指标留待原生 Linux 环境补测。
+
+## 9. 硬件路径对照（加分项）
+
+基础验收路径（第 1–8 节）全部为**纯软件模拟**：只使用常规 CUDA core 和位操作，
+不依赖任何特定 GPU 架构或第三方库。本节的三条对照路径均为可选实现，通过
+`make WITH_HW_PATH=1`（CMake 选项 `WITH_HW_PATH`）打开；默认关闭时构建产物
+与基础版完全一致，CLI 忽略 `hardware_path` 配置键，第 6 节的所有结果不受影响。
+本节所有数字来自真实运行，可在 `results/hw_path/` 用
+`./scripts/run_hw_benchmarks.sh` 复现（1024² 与 4096² FP32 uniform 输入，
+warmup 20、计时 200 次，与第 6 节口径一致）。
+
+### 9.1 实现方式与依赖标注
+
+| 路径 | 实现 | 依赖 |
+|---|---|---|
+| cvt | `src/hw_path.cu` 的 `mx_encode_cvt_kernel` / `mx_decode_cvt_kernel`，用 `cuda_fp8.h` 的 `__nv_cvt_float_to_fp8`（`cvt.rn.satfinite.e4m3`）/ `__nv_cvt_fp8_to_halfraw` 做 MXFP8 元素编解码 | **依赖 GPU 架构**：cvt 指令要求 sm_89+（实测 sm_120）；不依赖第三方库 |
+| gemm（MXFP8） | cuBLASLt 原生 FP8 GEMM（`CUDA_R_8F_E4M3` + `CUBLASLT_MATMUL_MATRIX_SCALE_VEC32_UE8M0` 块缩放），对照软件「反量化到 FP16 + `cublasGemmEx`」流水线 | **依赖第三方库** cuBLAS 12.9（pip nvidia-cublas 包）+ **依赖 Blackwell 低精度 Tensor Core** |
+| gemm（NVFP4） | cuBLASLt 原生 FP4 GEMM（`CUDA_R_4F_E2M1` + `VEC16_UE4M3` 块缩放），FP32 全局 scale 折进 alpha | 同上 |
+
+GEMM 对照模拟推理线性层 Y = X·Wᵀ（M=N=K=side，X/W 共用同一输入矩阵，K 连续
+存储，恰好匹配 FP8/FP4 kernel 要求的 TN 布局）。量化本身仍由软件路径完成，两条
+路径共用同一份量化结果，比较的只是「反量化 + FP16 GEMM」与「原生低精度 GEMM」
+的计算段；scale 重排为一次性 setup，不计入计时。
+
+### 9.2 cvt 指令路径：元素级编解码对照
+
+软件路径的 E4M3 编码（二分查找 + RNE + SATFINITE 饱和）语义与硬件
+`cvt.rn.satfinite.e4m3` 指令完全一致，两种尺寸下逐字节比对结果均为
+`encode_byte_mismatches=0`、`decode_bit_mismatches=0`（解码输出按 FP32 位级
+比对）。唯一已知语义差异是硬件指令保留 -0.0 的符号位（编码为 0x80），软件
+路径把 -0.0 视为非负数（0x00）；两者解码后数值相等，硬件 kernel 内已把 -0.0
+归一化为 +0.0 以保持逐字节一致。
+
+| 尺寸 | kernel | 软件 ms | 硬件 ms | 软件 GB/s | 硬件 GB/s | 加速比 |
+|---|---|---:|---:|---:|---:|---:|
+| 1024² | 编码 | 0.0388 | 0.0147 | 135.9 | 358.6 | 2.64x |
+| 1024² | 解码 | 0.0150 | 0.0140 | 352.9 | 377.1 | 1.07x |
+| 4096² | 编码 | 0.6187 | 0.3486 | 136.4 | 242.1 | 1.77x |
+| 4096² | 解码 | 0.3453 | 0.2951 | 244.4 | 286.0 | 1.17x |
+
+编码加速明显（二分查找换成单条指令）；解码两侧的算术都很少、接近内存带宽
+瓶颈，加速比相应较小。4096² 下绝对带宽低于 1024²，因为采集时机器上有常驻
+llama-server 占用约 13GB 显存并带来偶发干扰（绝对数字受影响，同条件两侧的
+相对加速比仍有效）。注意元素编码只是完整量化流水的一段：4096² 下软件完整
+量化 4.57 ms（`gemm_mxfp8_4096/metrics.json`），其中 block scale kernel 占约
+84%（第 8 节），元素编码本身占比很小，因此 cvt 路径对端到端量化时间的改善
+有限——它的意义在于验证了软件编码与硬件指令的位级等价性。
+
+### 9.3 GEMM 路径：原生低精度 Tensor Core 对照
+
+| 格式 | 尺寸 | 原生 GEMM ms | 原生 TFLOPS | FP16 GEMM ms | FP16 TFLOPS | 软件反量化 ms | 流水线加速比 |
+|---|---|---:|---:|---:|---:|---:|---:|
+| MXFP8 | 1024³ | 0.0232 | 92.4 | 0.0764 | 28.1 | 0.0363 | 4.85x |
+| MXFP8 | 4096³ | 1.0865 | 126.5 | 3.4327 | 40.0 | 0.8873 | 3.98x |
+| NVFP4 | 1024³ | 0.0164 | 130.7 | 0.0577 | 37.2 | 0.0928 | 9.16x |
+| NVFP4 | 4096³ | 0.5096 | 269.7 | 3.4573 | 39.8 | 1.1930 | 9.12x |
+
+「流水线加速比」=（软件反量化 X 和 W + FP16 GEMM）/ 原生低精度 GEMM。
+数值正确性：`hw_gemm.json` 中 `self_check_*_rel_error` 为 256³ 上对 CPU
+double 参考的相对误差，MXFP8 两条路径同为 2.1e-4（MXFP8 反量化值在 FP16 中
+精确可表示，软件 FP16 GEMM 与原生 FP8 GEMM 只差累加顺序）；NVFP4 原生路径
+（2.0e-4）反而略优于软件路径（2.6e-4），因为 FP4 GEMM 的 FP32 全局 scale 在
+FP32 累加后才乘入，避免了中间 FP16 舍入。基准尺寸上两条路径输出的最大相对
+差 ≤ 7.0e-4。
+
+结果直观展示了推理场景下原生低精度 GEMM 的价值：FP8 Tensor Core 峰值约为
+FP16 的 3.2 倍（126.5 vs 40.0 TFLOPS），FP4 再翻一倍（269.7 TFLOPS），同时省
+掉反量化 kernel 和 FP16 中间张量的显存流量。NVFP4 流水线加速比（约 9x）高于
+GEMM 本身加速比（4096³ 下 6.8x），因为软件路径的 NVFP4 反量化（nibble 解包 +
+两级 scale）比 MXFP8 贵得多。
+
+### 9.4 遇到的问题与调研结论
+
+- **cuBLAS 块缩放的 scale 布局不是自然的 row-major**：文档要求
+  128(outer)×4(inner) tile 布局（cuBLAS 文档 "1D Block Scaling Factors
+  Layout"）。最初直接传入自然布局 scale，256³ 自检相对误差 0.14；按文档公式
+  重排后降到 2.1e-4。重排在 host 侧一次性完成（`swizzle_scales`），不计入
+  GEMM 计时。
+- **布局约束**：sm_120 上 cuBLAS 12.9 的 FP8/FP4 块缩放 GEMM 只接受 K 连续的
+  TN 布局（A 转置、B 不转置）；NN/NT/TT 组合的 `cublasLtMatmulAlgoGetHeuristic`
+  返回 `NOT_SUPPORTED`。本对照的 Y = X·Wᵀ 形态天然满足。
+- **NVFP4 可行性结论**：cuBLAS 12.9 头文件（`library_types.h`）已暴露
+  `CUDA_R_4F_E2M1`，且 sm_120 上 FP4 E2M1 + VEC16_UE4M3 块缩放 GEMM 实测可用
+  （上面的数字即实测），不需要回退或借助 CUDA 13.2 的安装。
+- 探测程序与校准程序为一次性工具，未进仓库；等价性与数值自检逻辑已固化在
+  `src/hw_path.cu` 的 `run_gemm_comparison` 中，每次 `hardware_path=gemm`
+  运行都会重新校验并写入 JSON。
+
+## 10. Hadamard 旋转融合与真实权重误差评估（方向三联动）
+
+### 10.1 功能与接口
+
+新增可选构建开关 `WITH_HADAMARD=1`（CMake 与 Makefile 同步支持）：打开后以
+相对路径直接编译 `../hadamard_cuda/src/hadamard.cu`（方向三项目，不复制源
+码），默认关闭时构建产物与之前完全一致。配置文件新增
+`hadamard = "off|chunk128"`（默认 `off`）：`chunk128` 在量化前把每个 128 列
+chunk 当作一行调用 `hadamard::launch_fast` 做归一化 FWHT 旋转（sign_seed=0，
+不启用随机符号），反量化到 FP16 后再做一次同样的变换作为逆旋转——归一化
+Hadamard 变换正交且对称，逆变换即再变换一次。约束：输入列数须被 128 整除、
+`output_type` 须为 `fp16`（launch API 只支持 FP16/BF16，FP32 输入先在 host
+侧舍入）；旋转计入量化计时、逆旋转计入反量化计时；未开启构建时设置
+`hadamard = "chunk128"` 会显式报错而非静默忽略。等价性由
+`tests/test_hadamard.sh`（仅 WITH_HADAMARD 构建时注册的第三个 ctest）保证：
+若旋转-逆旋转不互逆，端到端误差会达到信号量级而非量化噪声量级。
+
+### 10.2 合成验证：tensor 级 scale 下旋转显著降误差
+
+含稀疏大异常值的 64×256 矩阵（主体 N(0,1.5)，每 512 元素一个 ±45），NVFP4
+`scale_mode=tensor`：不旋转时单个异常值拉高整张量的 scale，大量中等元素被
+压到粗 grid 上；旋转把异常值能量摊平到整个 chunk：
+
+| 配置 | max_abs | MAE | MSE |
+|---|---:|---:|---:|
+| nvfp4 tensor scale, hadamard=off | 1.875 | 0.898 | 1.098 |
+| nvfp4 tensor scale, hadamard=chunk128 | 1.757 | 0.234 | 0.092 |
+
+MAE 降为 1/3.8，MSE 降为 1/11.9。该用例固化在 `tests/test_hadamard.sh`，
+每次 ctest 重新验证。
+
+### 10.3 真实权重上的误差表现（Qwen3.8-27B Q3_K_M）
+
+用 `ai-stack/qwen3.8-api/tools/extract_gguf_weights.py` 从部署用的
+Qwen3.8-27B Q3_K_M GGUF 中流式提取 23 个代表性权重张量（全注意力块
+3/35/63 的 attn_q/k/v/output、块 0/32/64 的 ffn_gate/up/down、blk.0
+attn_qkv 与 MTP 头 blk.64 nextn.eh_proj，宽张量按 8M 元素截行），以 Q3_K_M
+反量化 FP32 值为基准，在 canonical block scale（MXFP8 32 / NVFP4 16）下跑
+off/chunk128 两组共 92 次。分角色平均：
+
+| 角色 | 格式 | max_abs off | max_abs had | MAE off | MAE had | MSE off | MSE had |
+|---|---|---:|---:|---:|---:|---:|---:|
+| attn_q | nvfp4 | 0.01330 | 0.01297 | 4.935e-04 | 1.163e-03 | 9.082e-07 | 2.205e-06 |
+| attn_k | nvfp4 | 0.01243 | 0.01049 | 4.464e-04 | 1.118e-03 | 7.618e-07 | 2.035e-06 |
+| attn_v | nvfp4 | 0.03299 | 0.01585 | 1.423e-03 | 1.528e-03 | 3.887e-06 | 3.981e-06 |
+| attn_output | nvfp4 | 0.02742 | 0.01704 | 1.158e-03 | 1.241e-03 | 2.445e-06 | 2.481e-06 |
+| ffn_gate | nvfp4 | 0.00907 | 0.00766 | 3.592e-04 | 8.226e-04 | 4.727e-07 | 1.089e-06 |
+| ffn_up | nvfp4 | 0.00926 | 0.00728 | 3.777e-04 | 8.661e-04 | 5.288e-07 | 1.211e-06 |
+| ffn_down | nvfp4 | 0.01430 | 0.00743 | 8.050e-04 | 8.602e-04 | 1.166e-06 | 1.180e-06 |
+| attn_q | mxfp8 | 0.00798 | 0.00376 | 2.687e-04 | 3.243e-04 | 1.714e-07 | 1.713e-07 |
+| attn_v | mxfp8 | 0.01739 | 0.00401 | 3.537e-04 | 4.259e-04 | 3.082e-07 | 3.085e-07 |
+| ffn_down | mxfp8 | 0.00821 | 0.00226 | 2.015e-04 | 2.391e-04 | 9.134e-08 | 9.114e-08 |
+| nextn_eh_proj | mxfp8 | 0.03106 | 0.00898 | 1.903e-04 | 2.393e-04 | 1.135e-07 | 1.220e-07 |
+
+完整 46 行分张量表见 `ai-stack/qwen3.8-api/docs/quant-eval.md` 附录；数字
+与该文档一致。发现：
+
+- **max_abs 几乎全面下降**：NVFP4 典型降 1.5-2x（attn_v 0.0330→0.0159，
+  ffn_down 0.0143→0.0074），MXFP8 降 2-4x（attn_v 0.0174→0.0040，
+  nextn_eh_proj 0.0311→0.0090）——旋转消除了单点异常值，正是 max_abs 所
+  测量的尾部。
+- **MAE/MSE 在 block 粒度下不改善**：NVFP4 的 MAE 在 attn_q/attn_k/
+  ffn_gate/ffn_up 上约翻倍，attn_v/attn_output/ffn_down 基本持平；MXFP8
+  普遍上升约 20%。原因：16/32 元素的小 block 本身已经把稀疏异常值隔离在
+  局部分组内，旋转反而把异常值能量摊进整个 128-chunk，抬高了所有元素共用
+  的有效 grid。
+- 对照实验排除了 FP16 中间表示的干扰：`blk003_attn_k` NVFP4 下 FP16 输入
+  不旋转的 MAE 为 5.029e-04，与 FP32 输入的 5.028e-04 几乎相同，而旋转后
+  两种输入 dtype 均为 1.191e-03——回归来自旋转本身。
+- 结论：权重-only 量化在 canonical block 粒度下应关闭旋转（保留其对
+  max_abs 的收益场景：tensor 级分组或激活量化）。与 10.2 的合成结果对比
+  可以看出，旋转的收益条件是「scale 分组大到异常值会拖累大量元素」。
+
+### 10.4 带宽账与部署结论
+
+按「decode 速度 ≈ 有效带宽 ÷ 每 token 权重字节数」，RTX 5060 Ti 标称
+448 GB/s、GGUF 实测 27,320,697,856 参数：Q3_K_M 4.046 bit → 13.82 GB →
+上限 32.4 tok/s（实测 18.0，MTP-2 后 27.9，即上限的 86%）；MXFP8 8.25 bit
+→ 28.17 GB → 15.9 tok/s（且超出 16 GB 显存）；NVFP4 4.50 bit → 15.37 GB
+→ 29.2 tok/s（显存余量为零且上限低于 Q3_K_M）。因此单用户带宽瓶颈的
+decode 端留在 llama.cpp ggml 量化体系；MXFP8/NVFP4 的价值在 MoE 专家权重
+与 batched GEMM 等计算瓶颈场景（第 9 节实测 FP8/FP4 Tensor Core 峰值
+126.5/269.7 TFLOPS vs FP16 40.0）。接入 llama.cpp ggml 内核属于未来工作。

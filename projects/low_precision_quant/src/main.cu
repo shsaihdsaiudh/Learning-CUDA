@@ -1,5 +1,12 @@
 #include "low_precision.cuh"
 
+#include "hw_path.cuh"
+
+#ifdef LPQ_WITH_HADAMARD
+// 方向三项目的公共 launch API，以相对路径 include，不复制源码。
+#include "hadamard.cuh"
+#endif
+
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -48,6 +55,15 @@ struct AppConfig {
   lpq::QuantConfig quant;
   lpq::OutputType output_type = lpq::OutputType::kFp16;
   std::string target_gpu = "unspecified";
+#ifdef LPQ_WITH_HW_PATH
+  // 硬件/库对照路径：off（默认，行为不变）| cvt（指令级编解码）| gemm（cuBLASLt）。
+  std::string hardware_path = "off";
+#endif
+#ifdef LPQ_WITH_HADAMARD
+  // Hadamard 旋转：off（默认，行为不变）| chunk128（量化前对每个 128 列 chunk
+  // 做归一化 FWHT 旋转，反量化后再变换一次作为逆旋转）。
+  std::string hadamard = "off";
+#endif
 };
 
 struct Metrics {
@@ -303,6 +319,28 @@ AppConfig load_config(const fs::path& path) {
   if (values.count("seed"))
     config.quant.stochastic_seed = std::stoull(values.at("seed"));
   if (values.count("target_gpu")) config.target_gpu = values.at("target_gpu");
+#ifdef LPQ_WITH_HW_PATH
+  if (values.count("hardware_path")) {
+    config.hardware_path = values.at("hardware_path");
+    if (config.hardware_path != "off" && config.hardware_path != "cvt" &&
+        config.hardware_path != "gemm")
+      throw std::runtime_error("hardware_path must be off, cvt, or gemm");
+  }
+#endif
+#ifdef LPQ_WITH_HADAMARD
+  if (values.count("hadamard")) {
+    config.hadamard = values.at("hadamard");
+    if (config.hadamard != "off" && config.hadamard != "chunk128")
+      throw std::runtime_error("hadamard must be off or chunk128");
+  }
+  if (config.hadamard == "chunk128" &&
+      config.output_type != lpq::OutputType::kFp16)
+    throw std::runtime_error("hadamard=chunk128 要求 output_type=fp16");
+#else
+  // 默认构建不识别该配置项时静默忽略会让用户误以为旋转已生效，因此显式报错。
+  if (values.count("hadamard") && values.at("hadamard") != "off")
+    throw std::runtime_error("hadamard=chunk128 需要 WITH_HADAMARD=1 构建");
+#endif
   return config;
 }
 
@@ -331,12 +369,122 @@ std::vector<float> output_to_float(const std::vector<std::uint8_t>& output,
   return result;
 }
 
+#ifdef LPQ_WITH_HADAMARD
+RunResult run_cuda_hadamard(const TensorInput& tensor, const AppConfig& config,
+                            int warmup, int iterations) {
+  // hadamard=chunk128 的旋转路径。语义：量化前把每个 128 列 chunk 看作一行，
+  // 用方向三的 launch_fast 做归一化 FWHT 旋转；反量化到 FP16 后再做一次同样
+  // 的变换（归一化 Hadamard 正交且对称，逆变换 = 再变换一次）。中间表示固定
+  // 为 FP16（launch API 只支持 FP16/BF16），FP32 输入先在 host 侧舍入。
+  if (tensor.cols % 128 != 0)
+    throw std::runtime_error("hadamard=chunk128 要求列数能被 128 整除");
+  const std::size_t count = tensor.reference.size();
+  const std::size_t chunk_rows =
+      static_cast<std::size_t>(tensor.rows) *
+      static_cast<std::size_t>(tensor.cols / 128);
+  std::vector<std::uint8_t> input_bytes;
+  if (tensor.type == lpq::InputType::kFp16) {
+    input_bytes = tensor.bytes;
+  } else {
+    input_bytes.resize(count * sizeof(__half));
+    for (std::size_t i = 0; i < count; ++i) {
+      const __half value = __float2half(tensor.reference[i]);
+      std::memcpy(input_bytes.data() + i * sizeof(value), &value,
+                  sizeof(value));
+    }
+  }
+  const std::size_t packed_size =
+      lpq::packed_bytes(count, config.quant.format);
+  const std::size_t scales_size = lpq::scale_count(count, config.quant);
+  const std::size_t fp16_size = count * sizeof(__half);
+  DeviceBuffer d_input(input_bytes.size());
+  DeviceBuffer d_rotated(fp16_size);
+  DeviceBuffer d_packed(packed_size);
+  DeviceBuffer d_scales(scales_size);
+  DeviceBuffer d_global(sizeof(float));
+  DeviceBuffer d_scratch(sizeof(float));
+  DeviceBuffer d_dequant(fp16_size);
+  DeviceBuffer d_output(fp16_size);
+  CUDA_CHECK(cudaMemcpy(d_input.get(), input_bytes.data(), input_bytes.size(),
+                        cudaMemcpyHostToDevice));
+
+  auto quantize = [&] {
+    // 旋转计入量化阶段计时；sign_seed=0 表示纯 FWHT，不启用随机符号。
+    CUDA_CHECK(hadamard::launch_fast(
+        d_input.get(), d_rotated.get(), chunk_rows, 128,
+        hadamard::DataType::kFloat16, 0, nullptr));
+    CUDA_CHECK(lpq::launch_quantize(
+        d_rotated.get(), lpq::InputType::kFp16,
+        static_cast<std::uint8_t*>(d_packed.get()),
+        static_cast<std::uint8_t*>(d_scales.get()),
+        static_cast<float*>(d_global.get()),
+        static_cast<float*>(d_scratch.get()), count, config.quant, nullptr));
+  };
+  auto dequantize = [&] {
+    CUDA_CHECK(lpq::launch_dequantize(
+        static_cast<const std::uint8_t*>(d_packed.get()),
+        static_cast<const std::uint8_t*>(d_scales.get()),
+        static_cast<const float*>(d_global.get()), d_dequant.get(),
+        lpq::OutputType::kFp16, count, config.quant, nullptr));
+    // 逆旋转计入反量化阶段计时。
+    CUDA_CHECK(hadamard::launch_fast(
+        d_dequant.get(), d_output.get(), chunk_rows, 128,
+        hadamard::DataType::kFloat16, 0, nullptr));
+  };
+  for (int i = 0; i < warmup; ++i) {
+    quantize();
+    dequantize();
+  }
+  CUDA_CHECK(cudaDeviceSynchronize());
+
+  // 与 run_cuda 相同的 event 计时口径：warmup 后分别统计量化与反量化阶段。
+  Event start;
+  Event stop;
+  CUDA_CHECK(cudaEventRecord(start));
+  for (int i = 0; i < iterations; ++i) quantize();
+  CUDA_CHECK(cudaEventRecord(stop));
+  CUDA_CHECK(cudaEventSynchronize(stop));
+  float quant_total = 0.0f;
+  CUDA_CHECK(cudaEventElapsedTime(&quant_total, start, stop));
+
+  CUDA_CHECK(cudaEventRecord(start));
+  for (int i = 0; i < iterations; ++i) dequantize();
+  CUDA_CHECK(cudaEventRecord(stop));
+  CUDA_CHECK(cudaEventSynchronize(stop));
+  float dequant_total = 0.0f;
+  CUDA_CHECK(cudaEventElapsedTime(&dequant_total, start, stop));
+
+  RunResult result;
+  result.packed.resize(packed_size);
+  result.scales.resize(scales_size);
+  result.output.resize(fp16_size);
+  CUDA_CHECK(cudaMemcpy(result.packed.data(), d_packed.get(), packed_size,
+                        cudaMemcpyDeviceToHost));
+  CUDA_CHECK(cudaMemcpy(result.scales.data(), d_scales.get(), scales_size,
+                        cudaMemcpyDeviceToHost));
+  CUDA_CHECK(cudaMemcpy(result.output.data(), d_output.get(), fp16_size,
+                        cudaMemcpyDeviceToHost));
+  CUDA_CHECK(cudaMemcpy(&result.global_scale, d_global.get(), sizeof(float),
+                        cudaMemcpyDeviceToHost));
+  result.output_fp32 =
+      output_to_float(result.output, lpq::OutputType::kFp16, count);
+  result.quant_ms = quant_total / iterations;
+  result.dequant_ms = dequant_total / iterations;
+  return result;
+}
+#endif  // LPQ_WITH_HADAMARD
+
 RunResult run_cuda(const TensorInput& tensor, const AppConfig& config,
                    int warmup, int iterations) {
   // 一次 run 负责完整的 device 生命周期：分配缓冲区、预热、分别计时量化与
   // 反量化，最后拷回 payload 和结果。所有公共 launch 都使用默认 stream。
   if (warmup < 0 || iterations <= 0)
     throw std::runtime_error("warmup must be >= 0 and iterations must be > 0");
+#ifdef LPQ_WITH_HADAMARD
+  // chunk128 走旋转融合路径；off 时完全走原有软件路径。
+  if (config.hadamard == "chunk128")
+    return run_cuda_hadamard(tensor, config, warmup, iterations);
+#endif
   const std::size_t count = tensor.reference.size();
   const std::size_t packed_size =
       lpq::packed_bytes(count, config.quant.format);
@@ -410,9 +558,228 @@ RunResult run_cuda(const TensorInput& tensor, const AppConfig& config,
   return result;
 }
 
+#ifdef LPQ_WITH_HW_PATH
+// 以下两个函数只在 WITH_HW_PATH 构建中存在：它们在正常软件路径完成之后追加
+// 运行，把对照结果写入输出目录的 hw_path.json / hw_gemm.json，不改变软件路径
+// 的任何既有输出。
+
+// 这些工具函数定义在文件后部，这里提前声明。
+std::string json_escape(const std::string& value);
+std::string format_name(lpq::Format format);
+
+struct HwCvtResult {
+  std::size_t encode_mismatches = 0;
+  std::size_t decode_mismatches = 0;
+  float sw_encode_ms = 0.0f;
+  float hw_encode_ms = 0.0f;
+  float sw_decode_ms = 0.0f;
+  float hw_decode_ms = 0.0f;
+};
+
+// MXFP8 元素级对照：软件二分查找编码 vs SM 原生 cvt 指令编码（以及对应解码）。
+// scale 仍由软件路径算出（E8M0 没有对应的硬件指令），两条路径共享同一份 scale，
+// 因此比较的纯粹是元素编解码 kernel 本身。
+HwCvtResult run_hw_cvt(const TensorInput& tensor, const AppConfig& config,
+                       int warmup, int iterations) {
+  if (config.quant.format != lpq::Format::kMxfp8)
+    throw std::runtime_error("hardware_path=cvt 只支持 mxfp8 格式");
+  if (tensor.type != lpq::InputType::kFp32)
+    throw std::runtime_error("hardware_path=cvt 需要 FP32 输入");
+  const std::size_t count = tensor.reference.size();
+  const std::size_t packed_size =
+      lpq::packed_bytes(count, config.quant.format);
+  const std::size_t scales_size = lpq::scale_count(count, config.quant);
+  DeviceBuffer d_input(tensor.bytes.size());
+  DeviceBuffer d_packed_sw(packed_size);
+  DeviceBuffer d_packed_hw(packed_size);
+  DeviceBuffer d_scales(scales_size);
+  DeviceBuffer d_global(sizeof(float));
+  DeviceBuffer d_scratch(sizeof(float));
+  DeviceBuffer d_out_sw(count * sizeof(float));
+  DeviceBuffer d_out_hw(count * sizeof(float));
+  CUDA_CHECK(cudaMemcpy(d_input.get(), tensor.bytes.data(), tensor.bytes.size(),
+                        cudaMemcpyHostToDevice));
+  // 先用完整软件量化得到 scales 和参考 packed/dequant 输出。
+  CUDA_CHECK(lpq::launch_quantize(
+      d_input.get(), tensor.type,
+      static_cast<std::uint8_t*>(d_packed_sw.get()),
+      static_cast<std::uint8_t*>(d_scales.get()),
+      static_cast<float*>(d_global.get()), static_cast<float*>(d_scratch.get()),
+      count, config.quant, nullptr));
+  CUDA_CHECK(lpq::launch_dequantize(
+      static_cast<const std::uint8_t*>(d_packed_sw.get()),
+      static_cast<const std::uint8_t*>(d_scales.get()),
+      static_cast<const float*>(d_global.get()), d_out_sw.get(),
+      lpq::OutputType::kFp32, count, config.quant, nullptr));
+  const bool tensor_mode = config.quant.scale_mode == lpq::ScaleMode::kTensor;
+  CUDA_CHECK(lpq::hw::launch_mx_encode_cvt(
+      static_cast<const float*>(d_input.get()),
+      static_cast<const std::uint8_t*>(d_scales.get()),
+      static_cast<std::uint8_t*>(d_packed_hw.get()), count,
+      config.quant.block_size, tensor_mode, nullptr));
+  CUDA_CHECK(lpq::hw::launch_mx_decode_cvt(
+      static_cast<const std::uint8_t*>(d_packed_hw.get()),
+      static_cast<const std::uint8_t*>(d_scales.get()),
+      static_cast<float*>(d_out_hw.get()), count, config.quant.block_size,
+      tensor_mode, nullptr));
+  CUDA_CHECK(cudaDeviceSynchronize());
+
+  HwCvtResult result;
+  {
+    // 逐字节比对编码输出；解码输出按 FP32 位级比对（两条路径都应精确相等）。
+    std::vector<std::uint8_t> sw(packed_size), hw(packed_size);
+    CUDA_CHECK(cudaMemcpy(sw.data(), d_packed_sw.get(), packed_size,
+                          cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(hw.data(), d_packed_hw.get(), packed_size,
+                          cudaMemcpyDeviceToHost));
+    for (std::size_t i = 0; i < packed_size; ++i)
+      if (sw[i] != hw[i]) ++result.encode_mismatches;
+    std::vector<float> out_sw(count), out_hw(count);
+    CUDA_CHECK(cudaMemcpy(out_sw.data(), d_out_sw.get(), count * sizeof(float),
+                          cudaMemcpyDeviceToHost));
+    CUDA_CHECK(cudaMemcpy(out_hw.data(), d_out_hw.get(), count * sizeof(float),
+                          cudaMemcpyDeviceToHost));
+    for (std::size_t i = 0; i < count; ++i) {
+      std::uint32_t a, b;
+      std::memcpy(&a, &out_sw[i], sizeof(a));
+      std::memcpy(&b, &out_hw[i], sizeof(b));
+      if (a != b) ++result.decode_mismatches;
+    }
+  }
+
+  auto time_kernel = [&](auto&& fn) {
+    for (int i = 0; i < warmup; ++i) fn();
+    CUDA_CHECK(cudaDeviceSynchronize());
+    Event start;
+    Event stop;
+    CUDA_CHECK(cudaEventRecord(start));
+    for (int i = 0; i < iterations; ++i) fn();
+    CUDA_CHECK(cudaEventRecord(stop));
+    CUDA_CHECK(cudaEventSynchronize(stop));
+    float total = 0.0f;
+    CUDA_CHECK(cudaEventElapsedTime(&total, start, stop));
+    return total / iterations;
+  };
+  const auto* input_ptr = static_cast<const float*>(d_input.get());
+  const auto* scales_ptr = static_cast<const std::uint8_t*>(d_scales.get());
+  auto* packed_hw_ptr = static_cast<std::uint8_t*>(d_packed_hw.get());
+  auto* packed_sw_ptr = static_cast<std::uint8_t*>(d_packed_sw.get());
+  result.sw_encode_ms = time_kernel([&] {
+    CUDA_CHECK(lpq::launch_mx_element_quantize(
+        input_ptr, packed_sw_ptr, scales_ptr, count, config.quant.block_size,
+        tensor_mode, nullptr));
+  });
+  result.hw_encode_ms = time_kernel([&] {
+    CUDA_CHECK(lpq::hw::launch_mx_encode_cvt(input_ptr, scales_ptr,
+                                             packed_hw_ptr, count,
+                                             config.quant.block_size,
+                                             tensor_mode, nullptr));
+  });
+  auto* out_sw_ptr = static_cast<float*>(d_out_sw.get());
+  auto* out_hw_ptr = static_cast<float*>(d_out_hw.get());
+  result.sw_decode_ms = time_kernel([&] {
+    CUDA_CHECK(lpq::launch_dequantize(
+        static_cast<const std::uint8_t*>(d_packed_sw.get()), scales_ptr,
+        static_cast<const float*>(d_global.get()), out_sw_ptr,
+        lpq::OutputType::kFp32, count, config.quant, nullptr));
+  });
+  result.hw_decode_ms = time_kernel([&] {
+    CUDA_CHECK(lpq::hw::launch_mx_decode_cvt(
+        static_cast<const std::uint8_t*>(d_packed_hw.get()), scales_ptr,
+        out_hw_ptr, count, config.quant.block_size, tensor_mode, nullptr));
+  });
+  return result;
+}
+
+void save_hw_cvt_log(const fs::path& path, const TensorInput& tensor,
+                     const AppConfig& config, const HwCvtResult& result,
+                     int warmup, int iterations, const cudaDeviceProp& device) {
+  // 与软件路径 metrics.json 相同的有效带宽口径：按最少输入/输出字节估算。
+  const double count = static_cast<double>(tensor.reference.size());
+  const double traffic =
+      count * (sizeof(float) + 1.0) + lpq::scale_count(count, config.quant);
+  std::ofstream output(path);
+  if (!output) throw std::runtime_error("cannot create " + path.string());
+  output << std::setprecision(10)
+         << "{\n"
+         << "  \"mode\": \"cvt\",\n"
+         << "  \"format\": \"mxfp8\",\n"
+         << "  \"shape\": [" << tensor.rows << ", " << tensor.cols << "],\n"
+         << "  \"actual_gpu\": \"" << json_escape(device.name) << "\",\n"
+         << "  \"dependency\": \"cuda_fp8.h cvt 指令（sm_89+）\",\n"
+         << "  \"encode_byte_mismatches\": " << result.encode_mismatches
+         << ",\n"
+         << "  \"decode_bit_mismatches\": " << result.decode_mismatches
+         << ",\n"
+         << "  \"warmup\": " << warmup << ",\n"
+         << "  \"iterations\": " << iterations << ",\n"
+         << "  \"sw_encode_kernel_ms\": " << result.sw_encode_ms << ",\n"
+         << "  \"hw_encode_kernel_ms\": " << result.hw_encode_ms << ",\n"
+         << "  \"sw_decode_kernel_ms\": " << result.sw_decode_ms << ",\n"
+         << "  \"hw_decode_kernel_ms\": " << result.hw_decode_ms << ",\n"
+         << "  \"sw_encode_effective_gbps\": "
+         << traffic / (result.sw_encode_ms * 1.0e6) << ",\n"
+         << "  \"hw_encode_effective_gbps\": "
+         << traffic / (result.hw_encode_ms * 1.0e6) << ",\n"
+         << "  \"sw_decode_effective_gbps\": "
+         << traffic / (result.sw_decode_ms * 1.0e6) << ",\n"
+         << "  \"hw_decode_effective_gbps\": "
+         << traffic / (result.hw_decode_ms * 1.0e6) << ",\n"
+         << "  \"encode_speedup\": "
+         << result.sw_encode_ms / result.hw_encode_ms << ",\n"
+         << "  \"decode_speedup\": "
+         << result.sw_decode_ms / result.hw_decode_ms << "\n"
+         << "}\n";
+}
+
+#ifdef LPQ_HW_CUBLAS
+void save_hw_gemm_log(const fs::path& path, const TensorInput& tensor,
+                      const AppConfig& config,
+                      const lpq::hw::GemmBenchResult& result, int warmup,
+                      int iterations, const cudaDeviceProp& device) {
+  const double sw_total = result.sw_dequant_ms + result.sw_gemm_ms;
+  std::ofstream output(path);
+  if (!output) throw std::runtime_error("cannot create " + path.string());
+  output << std::setprecision(10)
+         << "{\n"
+         << "  \"mode\": \"gemm\",\n"
+         << "  \"format\": \"" << format_name(config.quant.format) << "\",\n"
+         << "  \"shape\": [" << tensor.rows << ", " << tensor.cols << "],\n"
+         << "  \"actual_gpu\": \"" << json_escape(device.name) << "\",\n"
+         << "  \"dependency\": \"cuBLASLt（第三方库）+ 低精度 Tensor Core\",\n"
+         << "  \"hw_supported\": " << (result.hw_supported ? "true" : "false")
+         << ",\n"
+         << "  \"hw_impl\": \"" << json_escape(result.hw_impl) << "\",\n"
+         << "  \"warmup\": " << warmup << ",\n"
+         << "  \"iterations\": " << iterations << ",\n"
+         << "  \"hw_gemm_ms\": " << result.hw_gemm_ms << ",\n"
+         << "  \"sw_dequant_ms\": " << result.sw_dequant_ms << ",\n"
+         << "  \"sw_gemm_ms\": " << result.sw_gemm_ms << ",\n"
+         << "  \"sw_pipeline_ms\": " << sw_total << ",\n"
+         << "  \"hw_tflops\": " << result.hw_tflops << ",\n"
+         << "  \"sw_tflops\": " << result.sw_tflops << ",\n"
+         << "  \"gemm_speedup\": "
+         << (result.sw_gemm_ms > 0 ? result.sw_gemm_ms / result.hw_gemm_ms
+                                   : 0.0)
+         << ",\n"
+         << "  \"pipeline_speedup\": "
+         << (result.hw_gemm_ms > 0 ? sw_total / result.hw_gemm_ms : 0.0)
+         << ",\n"
+         << "  \"self_check_hw_rel_error\": " << result.self_check_hw_rel
+         << ",\n"
+         << "  \"self_check_sw_rel_error\": " << result.self_check_sw_rel
+         << ",\n"
+         << "  \"bench_hw_vs_sw_max_abs\": " << result.bench_hw_vs_sw_max_abs
+         << ",\n"
+         << "  \"bench_hw_vs_sw_max_rel\": " << result.bench_hw_vs_sw_max_rel
+         << "\n"
+         << "}\n";
+}
+#endif  // LPQ_HW_CUBLAS
+#endif  // LPQ_WITH_HW_PATH
+
 Metrics compute_metrics(const std::vector<float>& reference,
-                        const std::vector<float>& actual) {
-  // 用 long double 累加，减少大张量上 MAE/MSE 的 CPU 累加误差；输出指标仍为
+                        const std::vector<float>& actual) {  // 用 long double 累加，减少大张量上 MAE/MSE 的 CPU 累加误差；输出指标仍为
   // JSON 可读的 double。
   if (reference.size() != actual.size() || reference.empty())
     throw std::runtime_error("invalid arrays for error metrics");
@@ -530,6 +897,9 @@ void save_log(const fs::path& path, const TensorInput& tensor,
          << "  \"target_gpu\": \"" << json_escape(config.target_gpu) << "\",\n"
          << "  \"actual_gpu\": \"" << json_escape(device.name) << "\",\n"
          << "  \"software_simulation\": true,\n"
+#ifdef LPQ_WITH_HADAMARD
+         << "  \"hadamard\": \"" << json_escape(config.hadamard) << "\",\n"
+#endif
          << "  \"packed_bytes\": " << result.packed.size() << ",\n"
          << "  \"scale_bytes\": " << result.scales.size() << ",\n"
          << "  \"global_scale\": " << result.global_scale << ",\n"
@@ -755,10 +1125,54 @@ int main(int argc, char** argv) {
     save_log(output_dir / "metrics.json", tensor, config, result, metrics,
              warmup, iterations, device);
 
+#ifdef LPQ_WITH_HW_PATH
+    // 硬件/库对照路径：在软件路径输出全部写完后追加运行，互不影响。
+    if (config.hardware_path == "cvt") {
+      if (!lpq::hw::cvt_supported(device))
+        throw std::runtime_error(
+            "hardware_path=cvt 需要 sm_89+ 的 E4M3 cvt 指令");
+      const auto hw = run_hw_cvt(tensor, config, warmup, iterations);
+      save_hw_cvt_log(output_dir / "hw_path.json", tensor, config, hw, warmup,
+                      iterations, device);
+      std::cout << "hw_cvt encode_mismatches=" << hw.encode_mismatches
+                << " decode_mismatches=" << hw.decode_mismatches
+                << " encode_speedup=" << hw.sw_encode_ms / hw.hw_encode_ms
+                << " decode_speedup=" << hw.sw_decode_ms / hw.hw_decode_ms
+                << '\n';
+    } else if (config.hardware_path == "gemm") {
+#ifdef LPQ_HW_CUBLAS
+      if (tensor.rows != tensor.cols)
+        throw std::runtime_error("hardware_path=gemm 需要方阵输入（M=N=K）");
+      if (tensor.type != lpq::InputType::kFp32)
+        throw std::runtime_error("hardware_path=gemm 需要 FP32 输入");
+      DeviceBuffer d_input(tensor.bytes.size());
+      CUDA_CHECK(cudaMemcpy(d_input.get(), tensor.bytes.data(),
+                            tensor.bytes.size(), cudaMemcpyHostToDevice));
+      lpq::hw::GemmBenchResult gemm;
+      CUDA_CHECK(lpq::hw::run_gemm_comparison(
+          static_cast<const float*>(d_input.get()),
+          static_cast<int>(tensor.rows), config.quant.format, warmup,
+          iterations, &gemm));
+      save_hw_gemm_log(output_dir / "hw_gemm.json", tensor, config, gemm,
+                       warmup, iterations, device);
+      std::cout << "hw_gemm supported=" << gemm.hw_supported
+                << " hw_gemm_ms=" << gemm.hw_gemm_ms
+                << " sw_pipeline_ms=" << gemm.sw_dequant_ms + gemm.sw_gemm_ms
+                << '\n';
+#else
+      throw std::runtime_error(
+          "hardware_path=gemm 需要构建时找到 cuBLASLt（-DCUBLAS_ROOT=...）");
+#endif
+    }
+#endif  // LPQ_WITH_HW_PATH
+
     std::cout << std::setprecision(7) << "format="
               << format_name(config.quant.format) << " shape=" << tensor.rows
               << 'x' << tensor.cols << " output="
               << output_name(config.output_type) << '\n'
+#ifdef LPQ_WITH_HADAMARD
+              << "hadamard=" << config.hadamard << '\n'
+#endif
               << "max_abs_error=" << metrics.max_abs_error
               << " mae=" << metrics.mae << " mse=" << metrics.mse << '\n'
               << "quant_ms=" << result.quant_ms
