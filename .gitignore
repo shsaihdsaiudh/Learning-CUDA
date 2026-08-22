@@ -41,3 +41,6 @@
 
 # Local-only three.js visualisations used while debugging the kernels.
 /viz/
+
+# Course assignment documents (bootcamp PDFs); reference material, not code.
+/doc/
