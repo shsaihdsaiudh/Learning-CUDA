@@ -28,6 +28,50 @@ ctest --test-dir build --output-on-failure
 正态和含异常值分布。CLI 测试还覆盖 FP16 输入、FP16/BF16 输出、奇数元素个数的
 4-bit 尾字节以及输出文件布局。
 
+## 硬件/库对照路径（可选，加分项）
+
+默认关闭，关闭时构建产物与基础版完全一致。在支持 FP8/FP4 的 GPU（sm_89+ 的
+cvt 指令；GEMM 需要 Blackwell 低精度 Tensor Core）上可打开：
+
+```bash
+make BUILD_DIR=build-hw WITH_HW_PATH=1 \
+  CUDA_HOME=~/cuda-root/usr/local/cuda-12.9 CUDA_ARCH=120 -j
+```
+
+cuBLASLt（GEMM 路径）通过 `-DCUBLAS_ROOT=...` 指定（pip 的 nvidia-cublas 包
+或完整 CUDA 安装均可）；找不到时只编译 cvt 指令路径。打开后配置文件中可设置
+`hardware_path = "off|cvt|gemm"`（默认 `off`，不影响软件路径输出）：
+
+- `cvt`：用 SM 原生 `cvt.rn.satfinite.e4m3` 指令做 MXFP8 元素编解码，与软件
+  位操作路径逐字节对比并计时，结果写入 `hw_path.json`；
+- `gemm`：推理场景 Y = X·Wᵀ 对照——软件「反量化到 FP16 + cublasGemmEx」
+  vs cuBLASLt 原生 FP8（VEC32_UE8M0 块缩放）/FP4（VEC16_UE4M3 块缩放）
+  GEMM，结果写入 `hw_gemm.json`。
+
+一键基准（1024×1024 与 4096×4096）：
+
+```bash
+./scripts/run_hw_benchmarks.sh
+```
+
+## Hadamard 旋转融合（可选，方向三联动）
+
+默认关闭，关闭时构建产物与之前完全一致。打开后相对路径直接编译
+`../hadamard_cuda/src/hadamard.cu`（不复制源码），量化前对每个 128 列 chunk
+做归一化 FWHT 旋转，反量化后再变换一次作为逆旋转（归一化 Hadamard 正交且
+对称）：
+
+```bash
+make BUILD_DIR=build-had WITH_HADAMARD=1 \
+  CUDA_HOME=~/cuda-root/usr/local/cuda-12.9 CUDA_ARCH=120 -j
+```
+
+打开后配置文件中可设置 `hadamard = "off|chunk128"`（默认 `off`，不影响软件
+路径输出）。chunk128 要求输入列数能被 128 整除且 `output_type = "fp16"`；
+旋转计入量化计时、逆旋转计入反量化计时。未用 `WITH_HADAMARD=1` 构建时设置
+`hadamard = "chunk128"` 会直接报错而不是静默忽略。真实权重上的误差表现见
+[中文总结报告](docs/report.zh-CN.md) 第 10 节。
+
 ## 输入与运行
 
 张量文件由 ASCII header 和紧随其后的原始 little-endian 数据组成：

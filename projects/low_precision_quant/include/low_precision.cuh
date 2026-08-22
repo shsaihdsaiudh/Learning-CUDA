@@ -60,4 +60,13 @@ __host__ __device__ float decode_e4m3(std::uint8_t bits);
 __host__ __device__ float decode_e8m0(std::uint8_t bits);
 __host__ __device__ float decode_e2m1(std::uint8_t bits);
 
+#ifdef LPQ_WITH_HW_PATH
+// 仅供硬件对照路径（WITH_HW_PATH）单独计时软件 MXFP8 元素编码 kernel 使用；
+// 默认构建不包含此符号，launch_quantize 的行为不受影响。
+cudaError_t launch_mx_element_quantize(const float* input, std::uint8_t* packed,
+                                       const std::uint8_t* scales,
+                                       std::size_t num_elements, int block_size,
+                                       bool tensor_mode, cudaStream_t stream);
+#endif
+
 }  // namespace lpq

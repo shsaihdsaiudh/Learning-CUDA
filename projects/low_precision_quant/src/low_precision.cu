@@ -509,6 +509,24 @@ std::size_t output_type_size(OutputType type) {
   return type == OutputType::kFp32 ? sizeof(float) : sizeof(std::uint16_t);
 }
 
+#ifdef LPQ_WITH_HW_PATH
+cudaError_t launch_mx_element_quantize(const float* input,
+                                       std::uint8_t* packed,
+                                       const std::uint8_t* scales,
+                                       std::size_t count, int block_size,
+                                       bool tensor_mode, cudaStream_t stream) {
+  // 与 launch_quantize 内部的 MXFP8 编码段是同一个 kernel，固定 nearest
+  // 舍入；单独暴露只是为了和硬件 cvt 编码 kernel 做元素级吞吐对照。
+  if (count == 0 || block_size <= 0 || input == nullptr || packed == nullptr ||
+      scales == nullptr)
+    return cudaErrorInvalidValue;
+  mx_quantize_kernel<<<launch_blocks(count), kThreads, 0, stream>>>(
+      input, packed, scales, count, block_size, tensor_mode,
+      Rounding::kNearest, 0);
+  return cudaGetLastError();
+}
+#endif
+
 cudaError_t launch_quantize(const void* input, InputType input_type,
                             std::uint8_t* packed, std::uint8_t* scales,
                             float* global_scale, float* scratch_amax,
