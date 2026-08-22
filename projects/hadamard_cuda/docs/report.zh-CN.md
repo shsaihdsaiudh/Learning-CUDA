@@ -208,7 +208,8 @@ Linux 侧不存在 nvidia 内核模块，也就没有可配置的模块参数—
   约 25%，这为第 10 节的 CUDA Graph / persistent kernel 方向提供了实测依据。
 
 在 Windows 宿主机或原生 Linux 上直接运行两个脚本，即可得到 kernel 级
-时间线与 ncu 全指标。
+时间线与 ncu 全指标。补充：后续改用 CUDA 13.2 自带的 Nsight Systems
+2025.6.3 后，WSL2 下 kernel 级采集已可正常工作，实测数据见第 11 节。
 
 ### 8.3 compute-sanitizer：WSL2 不支持
 
@@ -268,3 +269,61 @@ Windows 桌面）与 WDDM 调度，而非 kernel 本身不稳定。最终采用�
 7. 在 Windows 宿主机（Nsight Compute Windows 版 + MSVC 原生构建）或原生
    Linux 上补做完整 ncu 指标分析（脚本已就绪，见第 8 节），并补跑
    compute-sanitizer memcheck。
+
+## 11. nsys profiling 分析
+
+本节数据来自本机真实采集，profiler 为 Nsight Systems 2025.6.3
+（`~/.local/cuda-13.2/bin/nsys`）。命令与 `scripts/profile_nsys.sh` 相同，
+输出改到 `results/nsys/`，并提高迭代次数以获得稳定的统计：
+
+```bash
+nsys profile --trace=cuda,nvtx,cublas --force-overwrite=true \
+  -o results/nsys/hadamard_d128_fp16_int4 \
+  ./build/hadamard_bench --batch 4 --seq 128 --heads 32 --dim 128 \
+  --dtype fp16 --quant int4 --warmup 20 --iters 100 \
+  --csv results/nsys/profile_run_d128_fp16_int4.csv
+```
+
+配置为第 7 节的代表性形状 `[4,128,32,128]` FP16 + 融合 INT4；同一次运行
+同时导出 CUDA event CSV，便于与 timeline 交叉验证。`nsys stats` 完整输出见
+`results/nsys/nsys_kern_sum_sm120.txt`（kernel 与 memcpy 汇总）和
+`results/nsys/nsys_gpu_trace_sm120.txt`（逐次 launch 明细）。
+
+### 各 kernel 的 GPU 时间（cuda_gpu_kern_sum，每 kernel 121–122 个实例）
+
+| kernel | 占比 | 平均 | 中位 | 说明 |
+|---|---:|---:|---:|---|
+| `shared_memory_fht_kernel<half,128>` | 44.3% | 31.92 µs | 31.90 µs | 共享内存基线 |
+| cutlass `s16816gemm`（cuBLAS TC GEMM） | 21.7% | 15.63 µs | 15.52 µs | Tensor Core 对照 |
+| `warp_fht_kernel<half,128,true,4>` | 19.4% | 13.98 µs | 13.95 µs | 融合 INT4 |
+| `warp_fht_kernel<half,128,false,0>` | 14.5% | 10.34 µs | 10.21 µs | 纯 warp FHT |
+| `row_quant_kernel<half,128,4>` | 0.1% | 8.00 µs（仅 1 次） | — | 独立量化正确性对照 |
+
+三条路径的绝对耗时排序与第 7 节一致：纯 warp FHT 最快，Tensor Core GEMM
+为其 1.51×，共享内存基线为其 3.09×。cuBLAS 实际派发
+`cutlass_80_tensorop_f16_s16816gemm_relu_f16_64x64_32x6_nn_align8`，即确认
+启用了 Tensor Op（cuBLAS 选择 sm_80 的 CUTLASS tile 在 sm_120 上运行）。
+trace 还显示纯 warp FHT 实测 19 寄存器/线程、融合 INT4 为 25、共享基线为
+16 加 1 KB 动态 shared memory，与第 3 节的 ptxas 编译信息互相印证。
+
+### 与 CUDA event 计时的交叉验证
+
+同一次运行的 event 计时（`profile_run_d128_fp16_int4.csv`）为 warp
+15.17 µs、shared 34.84 µs、融合 INT4 16.45 µs、TC GEMM 21.08 µs，系统性
+高于 nsys 的 kernel 纯执行时长。原因是 event 包住整段异步 launch 循环，测得
+的是 wall-clock 发射间隔而不是 kernel 占用：trace 中最后 100 次纯 warp FHT
+的平均 start-to-start 间隔为 15.10 µs，与 event 的 15.17 µs 几乎相同，而
+kernel 实际只占 10.34 µs。这些 kernel 只有 10–35 µs，CPU 发射速度成为
+间隔下限，差异主要来自 launch 开销而非 GPU 执行。两种口径的相对排序与
+比例一致（TC/warp：event 1.39×，nsys 1.51×；shared/warp：event 2.30×，
+nsys 3.09×），第 7 节结论不受影响；需要精确 GPU 耗时时应以 nsys kernel
+时长为准，event 更适合工程上的相对比较。
+
+### 关于 ncu
+
+曾尝试用 `scripts/profile_ncu.sh` 采集 `dram__bytes`、achieved occupancy、
+warp stall 等计数器指标，但本机为 WSL2 环境，性能计数器被 Windows 驱动侧
+拒绝（`ERR_NVGPUCTRPERM`，使用 root 运行结果相同），ncu 完全无法采样。
+因此本节以 nsys timeline 完成分析；第 8 节列出的计数器指标仍有待在原生
+Linux 评测机上补测。
+>>>>>>> 0d22b14 (docs: add nsys profiling analysis for both project reports)
