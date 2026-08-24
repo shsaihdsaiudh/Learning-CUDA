@@ -96,6 +96,8 @@ output[i, j] = input[i, j] * rsqrt(mean_square + eps) * weight[j]
   优化 InfiniTrain GPT2 BF16 训练的核函数与端到端性能（BinaryBackward
   广播重写、Cast 机制、融合 GELU、EmbeddingBackward），含 PyTorch
   对照基线、profiler 数据及中文总结报告。
+- [GPU 向量检索引擎（CUDA）](projects/vector_search_cuda/README.md)：支持 GPU Exact、
+  IVF-Flat 索引持久化、批量分层 Top-K、CPU 正确性参考、recall 与性能日志。
 
 ## 编译与运行
 

@@ -35,6 +35,7 @@
 # Editor / local tooling
 /.idea/
 /.agents/
+/.claude/
 
 # Clone of an unrelated upstream repo (CloudAI-X/threejs-skills).
 /threejs-skills/
