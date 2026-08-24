@@ -1,0 +1,176 @@
+CMake Deprecation Warning at third_party/gflags/CMakeLists.txt:73 (cmake_minimum_required):
+  Compatibility with CMake < 3.5 will be removed from a future version of
+  CMake.
+
+  Update the VERSION argument <min> value or use a ...<max> suffix to tell
+  CMake that the project does not need compatibility with older versions.
+
+
+-- Could NOT find Unwind (missing: Unwind_INCLUDE_DIR Unwind_LIBRARY) 
+-- 
+-- Configured Eigen 3.4.1
+-- 
+-- The CUDA compiler identification is NVIDIA 12.9.86
+-- Detecting CUDA compiler ABI info
+-- Detecting CUDA compiler ABI info - done
+-- Check for working CUDA compiler: /home/silasyyyang/toolchains/cuda-12.9/bin/nvcc - skipped
+-- Detecting CUDA compile features
+-- Detecting CUDA compile features - done
+-- Found CUDAToolkit: /home/silasyyyang/toolchains/cuda-12.9/targets/x86_64-linux/include (found version "12.9.86") 
+-- Configuring done (10.1s)
+-- Generating done (0.0s)
+-- Build files have been written to: /home/silasyyyang/src/InfiniTrain/build-noprofile
+[1/154] Building CXX object third_party/glog/CMakeFiles/glog_internal.dir/src/stacktrace.cc.o
+[2/154] Building CXX object third_party/glog/CMakeFiles/glog_internal.dir/src/vlog_is_on.cc.o
+[3/154] Building CXX object third_party/glog/CMakeFiles/glog_internal.dir/src/demangle.cc.o
+[4/154] Building CXX object third_party/glog/CMakeFiles/glog_internal.dir/src/symbolize.cc.o
+[5/154] Building CXX object third_party/gflags/CMakeFiles/gflags_nothreads_static.dir/src/gflags_reporting.cc.o
+[6/154] Building CXX object third_party/glog/CMakeFiles/glog_internal.dir/src/flags.cc.o
+[7/154] Building CXX object third_party/glog/CMakeFiles/glog_internal.dir/src/raw_logging.cc.o
+[8/154] Building CXX object third_party/glog/CMakeFiles/glog_internal.dir/src/utilities.cc.o
+[9/154] Building CXX object third_party/glog/CMakeFiles/glog_internal.dir/src/signalhandler.cc.o
+[10/154] Building CXX object third_party/gflags/CMakeFiles/gflags_nothreads_static.dir/src/gflags_completions.cc.o
+[11/154] Building CXX object third_party/gflags/CMakeFiles/gflags_nothreads_static.dir/src/gflags.cc.o
+[12/154] Linking CXX static library third_party/gflags/libgflags_nothreads.a
+[13/154] Building CXX object third_party/glog/CMakeFiles/glog_internal.dir/src/logging.cc.o
+[14/154] Generating CMakeFiles/glog.cc
+[15/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/accumulate_grad.cc.o
+[16/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/sigmoid.cc.o
+[17/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/fill.cc.o
+[18/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/no_op.cc.o
+[19/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/softmax.cc.o
+[20/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/gelu.cc.o
+[21/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/layernorm.cc.o
+[22/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/embedding.cc.o
+[23/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/concat.cc.o
+[24/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/cross_entropy.cc.o
+[25/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/slice.cc.o
+[26/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/matmul.cc.o
+[27/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/gather.cc.o
+[28/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/reduction.cc.o
+[29/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/split.cc.o
+[30/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/scatter.cc.o
+[31/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/outer.cc.o
+[32/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/elementwise.cc.o
+[33/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/stack.cc.o
+[34/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/topk.cc.o
+[35/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/linear.cc.o
+[36/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/transform.cc.o
+[37/154] Building CXX object CMakeFiles/infini_train_cpu_kernels.dir/infini_train/src/kernels/cpu/cast.cc.o
+[38/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/common/gemm.cu.o
+[39/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/matmul.cu.o
+[40/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/fill.cu.o
+[41/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/no_op.cu.o
+[42/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/accumulate_grad.cu.o
+[43/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/outer.cu.o
+[44/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/linear.cu.o
+[45/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/comm.cu.o
+[46/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/embedding.cu.o
+[47/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/gelu.cu.o
+[48/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/layernorm.cu.o
+[49/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/scatter.cu.o
+[50/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/accumulate.cc.o
+[51/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/grad_mode.cc.o
+[52/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/slice.cu.o
+[53/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/activations.cc.o
+[54/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/gather.cu.o
+[55/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/comm.cc.o
+[56/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/function_hook.cc.o
+[57/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/concat.cu.o
+[58/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/elementwise.cc.o
+[59/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/gather.cc.o
+[60/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/linear.cc.o
+[61/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/softmax.cu.o
+[62/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/loss.cc.o
+[63/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/no_op.cc.o
+[64/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/normalization.cc.o
+[65/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/outer.cc.o
+[66/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/matmul.cc.o
+[67/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/cross_entropy.cu.o
+[68/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/scatter.cc.o
+[69/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/softmax.cc.o
+[70/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/function.cc.o
+[71/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/sparse.cc.o
+[72/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/topk.cc.o
+[73/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/core/ccl/ccl_utils.cc.o
+[74/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/reduction.cc.o
+[75/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/scatter_add.cc.o
+[76/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/core/runtime/cuda/cuda_runtime_common.cc.o
+[77/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/datatype.cc.o
+[78/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/autograd/transform.cc.o
+[79/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/topk.cu.o
+[80/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/core/ccl/ccl.cc.o
+[81/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/lora/lora_config.cc.o
+[82/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/dataloader.cc.o
+[83/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/core/runtime/device_guard.cc.o
+[84/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/split.cu.o
+[85/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/core/runtime/cuda/cuda_guard_impl.cc.o
+[86/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/core/runtime/cpu/cpu_guard_impl.cc.o
+[87/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/checkpoint/checkpoint_manager.cc.o
+[88/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/checkpoint/checkpoint.cc.o
+[89/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/reduction.cu.o
+[90/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/device.cc.o
+[91/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/cast.cu.o
+[92/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/init.cc.o
+[93/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/functional.cc.o
+[94/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/lr_scheduler.cc.o
+[95/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/activations.cc.o
+[96/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/container.cc.o
+[97/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/loss.cc.o
+[98/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/lora/lora_linear.cc.o
+[99/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/normalization.cc.o
+[100/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/stack.cu.o
+[101/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/linear.cc.o
+[102/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/sparse.cc.o
+[103/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/transformer/mlp.cc.o
+[104/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/transformer/transformer_config.cc.o
+[105/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/transformer/moe/moe_layer.cc.o
+[106/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/transformer/moe/experts.cc.o
+[107/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/lora/lora_parallel_linear.cc.o
+[108/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/vocab_parallel_cross_entropy.cu.o
+[109/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/transformer/moe/token_dispatcher.cc.o
+[110/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/transformer/causal_self_attention.cc.o
+[111/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/lora/lora_utils.cc.o
+[112/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/transform.cu.o
+[113/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/rank.cc.o
+[114/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/transformer/moe/router.cc.o
+[115/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/transformer/moe/moe_utils.cc.o
+[116/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/pp/pipeline_parallel.cc.o
+[117/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/pp/pipeline_stage.cc.o
+[118/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/transformer/utils.cc.o
+[119/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/transformer/transformer.cc.o
+[120/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/work.cc.o
+[121/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/parallel_functional.cc.o
+[122/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/ddp/reducer.cc.o
+[123/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/utils.cc.o
+[124/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/data_parallel.cc.o
+[125/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/modules/module.cc.o
+[126/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/utils/precision_check_context.cc.o
+[127/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/ddp/distributed_optimizer.cc.o
+[128/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/pp/send_recv.cc.o
+[129/154] Building CXX object third_party/glog/CMakeFiles/glog.dir/CMakeFiles/glog.cc.o
+[130/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/utils/string_utils.cc.o
+[131/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/global.cc.o
+[132/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/ddp/distributed_data_parallel.cc.o
+[133/154] Building CXX object CMakeFiles/gpt2.dir/example/common/utils.cc.o
+[134/154] Linking CXX shared library third_party/glog/libglog.so.0.7.1
+[135/154] Creating library symlink third_party/glog/libglog.so.2 third_party/glog/libglog.so
+[136/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/utils/precision_check_config.cc.o
+[137/154] Linking CXX static library libinfini_train_cpu_kernels.a
+[138/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/optimizer.cc.o
+[139/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/utils/global_module_hook_registry.cc.o
+[140/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/ddp/param_and_grad_buffer.cc.o
+[141/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/tensor_parallel.cc.o
+[142/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/pp/pipeline_schedule.cc.o
+[143/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/nn/parallel/process_group.cc.o
+[144/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/profiler.cc.o
+[145/154] Building CXX object CMakeFiles/gpt2.dir/example/common/tiny_shakespeare_dataset.cc.o
+[146/154] Building CXX object CMakeFiles/gpt2.dir/example/common/tokenizer.cc.o
+[147/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/utils/precision_checker.cc.o
+[148/154] Building CXX object CMakeFiles/infini_train.dir/infini_train/src/tensor.cc.o
+[149/154] Building CXX object CMakeFiles/gpt2.dir/example/gpt2/checkpoint_loader.cc.o
+[150/154] Building CUDA object CMakeFiles/infini_train_cuda_kernels.dir/infini_train/src/kernels/cuda/elementwise.cu.o
+[151/154] Linking CUDA static library libinfini_train_cuda_kernels.a
+[152/154] Linking CXX static library libinfini_train.a
+[153/154] Building CXX object CMakeFiles/gpt2.dir/example/gpt2/main.cc.o
+[154/154] Linking CXX executable gpt2

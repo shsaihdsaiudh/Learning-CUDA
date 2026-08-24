@@ -1,0 +1,26 @@
+device: NVIDIA GeForce RTX 5060
+case                        dtype     op    bcastB          us
+[ 65536, 768]  bfloat16  mul   False       2329.7
+[ 65536, 768]  bfloat16  mul   True        2276.0
+[ 65536, 768]  bfloat16  add   False       1877.9
+[ 65536, 768]  bfloat16  add   True        1369.2
+[ 65536, 768]  float32   mul   False       4766.0
+[ 65536, 768]  float32   mul   True        4273.3
+[ 65536, 768]  float32   add   False       3795.5
+[ 65536, 768]  float32   add   True        2695.6
+[  8192,3072]  bfloat16  mul   False       1180.0
+[  8192,3072]  bfloat16  mul   True        1134.1
+[  8192,3072]  bfloat16  add   False        934.7
+[  8192,3072]  bfloat16  add   True         695.5
+[  8192,3072]  float32   mul   False       2375.3
+[  8192,3072]  float32   mul   True        2112.6
+[  8192,3072]  float32   add   False       1870.5
+[  8192,3072]  float32   add   True        1313.3
+[262144, 768]  bfloat16  mul   False       9347.9
+[262144, 768]  bfloat16  mul   True        8946.1
+[262144, 768]  bfloat16  add   False       7402.9
+[262144, 768]  bfloat16  add   True        5583.1
+[262144, 768]  float32   mul   False     210201.8
+[262144, 768]  float32   mul   True      284683.1
+[262144, 768]  float32   add   False     181579.7
+[262144, 768]  float32   add   True      168040.6

@@ -1,0 +1,11 @@
+E20260824 13:29:56.969406 133547270590464 main.cc:531] step    1/10 | train loss 5.356194 | lr 1.00e-04 | (181.87 ms | 1408 tok/s | peak used:  1422 MB | peak reserved:  1472 MB, DP=1, TP=1, SP=1, PP=1)
+E20260824 13:29:57.100481 133547270590464 main.cc:531] step    2/10 | train loss 5.060788 | lr 1.00e-04 | (130.32 ms | 1964 tok/s | peak used:  1422 MB | peak reserved:  1472 MB, DP=1, TP=1, SP=1, PP=1)
+E20260824 13:29:57.233213 133547270590464 main.cc:531] step    3/10 | train loss 4.860480 | lr 1.00e-04 | (132.68 ms | 1929 tok/s | peak used:  1422 MB | peak reserved:  1472 MB, DP=1, TP=1, SP=1, PP=1)
+E20260824 13:29:57.356145 133547270590464 main.cc:531] step    4/10 | train loss 4.961459 | lr 1.00e-04 | (122.89 ms | 2083 tok/s | peak used:  1422 MB | peak reserved:  1472 MB, DP=1, TP=1, SP=1, PP=1)
+E20260824 13:29:57.481872 133547270590464 main.cc:531] step    5/10 | train loss 4.888362 | lr 1.00e-04 | (125.69 ms | 2037 tok/s | peak used:  1422 MB | peak reserved:  1472 MB, DP=1, TP=1, SP=1, PP=1)
+E20260824 13:29:57.625660 133547270590464 main.cc:531] step    6/10 | train loss 5.099514 | lr 1.00e-04 | (143.74 ms | 1781 tok/s | peak used:  1422 MB | peak reserved:  1472 MB, DP=1, TP=1, SP=1, PP=1)
+E20260824 13:29:57.771577 133547270590464 main.cc:531] step    7/10 | train loss 4.860973 | lr 1.00e-04 | (145.85 ms | 1755 tok/s | peak used:  1422 MB | peak reserved:  1472 MB, DP=1, TP=1, SP=1, PP=1)
+E20260824 13:29:57.914387 133547270590464 main.cc:531] step    8/10 | train loss 4.945642 | lr 1.00e-04 | (142.76 ms | 1793 tok/s | peak used:  1422 MB | peak reserved:  1472 MB, DP=1, TP=1, SP=1, PP=1)
+E20260824 13:29:58.039919 133547270590464 main.cc:531] step    9/10 | train loss 5.121750 | lr 1.00e-04 | (125.47 ms | 2040 tok/s | peak used:  1422 MB | peak reserved:  1472 MB, DP=1, TP=1, SP=1, PP=1)
+E20260824 13:29:58.193212 133547270590464 main.cc:531] step   10/10 | train loss 5.271441 | lr 1.00e-04 | (153.25 ms | 1670 tok/s | peak used:  1422 MB | peak reserved:  1472 MB, DP=1, TP=1, SP=1, PP=1)
+The meaning of life is!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!!

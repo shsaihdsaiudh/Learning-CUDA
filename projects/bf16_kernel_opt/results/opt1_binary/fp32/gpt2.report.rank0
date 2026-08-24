@@ -1,0 +1,428 @@
+
+=== Profiler Report for Rank 0 ===
+
+Tag: Step_0
+Peak Device Memory Usage: 1472 MB
+Name                                    Count     Host Total(us)    Host %    Device Total(us)    Device %  Avg Host(us)    Avg Device(us)    
+LinearForward                           49        48979             28.42     47159               36.69     999             962               
+LinearBackwardWeight                    49        14616             8.48      12766               9.93      298             260               
+LinearBackwardInput                     49        11948             6.93      9069                7.06      243             185               
+AccumulateGrad                          221       14060             8.16      7527                5.86      63              34                
+MulScalarForward                        49        8809              5.11      7095                5.52      179             144               
+EmbeddingBackward                       2         4614              2.68      4465                3.47      2307            2232              
+AddForward                              61        6341              3.68      4191                3.26      103             68                
+TransposeForward                        60        6410              3.72      3821                2.97      106             63                
+SliceForward                            48        5263              3.05      3582                2.79      109             74                
+TransposeBackward                       60        4660              2.70      2722                2.12      77              45                
+MulForward                              12        2949              1.71      2566                2.00      245             213               
+TanhForward                             12        3105              1.80      2454                1.91      258             204               
+CrossEntropyBackward                    1         2318              1.35      2273                1.77      2318            2273              
+SliceBackward                           36        3548              2.06      2204                1.71      98              61                
+MatmulForward                           24        2369              1.37      1465                1.14      98              61                
+PowForward                              12        1859              1.08      1443                1.12      154             120               
+MulBackward                             12        1754              1.02      1329                1.03      146             110               
+AddBackward                             25        2348              1.36      1250                0.97      93              50                
+LayerNormBackward                       25        1985              1.15      1206                0.94      79              48                
+CrossEntropyForward                     1         1059              0.61      1001                0.78      1059            1001              
+LayerNormForward                        25        3037              1.76      979                 0.76      121             39                
+MatmulBackwardInput                     24        1767              1.03      911                 0.71      73              37                
+SoftmaxForward                          12        1174              0.68      818                 0.64      97              68                
+MulScalarBackward                       49        2263              1.31      816                 0.63      46              16                
+MatmulBackwardOther                     24        1550              0.90      786                 0.61      64              32                
+LinearBackwardBias                      24        1789              1.04      695                 0.54      74              28                
+EmbeddingForward                        2         1271              0.74      666                 0.52      635             333               
+NoOpForward                             60        2466              1.43      458                 0.36      41              7                 
+MaskBackward                            12        881               0.51      414                 0.32      73              34                
+TanhBackward                            12        806               0.47      384                 0.30      67              32                
+SoftmaxBackward                         12        730               0.42      356                 0.28      60              29                
+PowBackward                             12        776               0.45      346                 0.27      64              28                
+AddScalarForward                        12        711               0.41      332                 0.26      59              27                
+NoOpBackward                            60        2212              1.28      280                 0.22      36              4                 
+AddScalarBackward                       12        659               0.38      264                 0.21      54              22                
+MaskForward                             12        580               0.34      216                 0.17      48              18                
+EqualsScalarForward                     12        606               0.35      192                 0.15      50              16                
+Fill                                    1         46                0.03      24                  0.02      46              24                
+
+Tag: Step_1
+Peak Device Memory Usage: 1472 MB
+Name                                    Count     Host Total(us)    Host %    Device Total(us)    Device %  Avg Host(us)    Avg Device(us)    
+LinearBackwardWeight                    49        14010             12.35     12620               15.76     285             257               
+LinearForward                           49        12255             10.80     11072               13.82     250             225               
+LinearBackwardInput                     49        11617             10.24     8880                11.09     237             181               
+AccumulateGrad                          221       13994             12.34     8539                10.66     63              38                
+EmbeddingBackward                       2         4010              3.53      3924                4.90      2005            1962              
+MulScalarForward                        49        4524              3.99      3416                4.27      92              69                
+TransposeBackward                       60        4664              4.11      3097                3.87      77              51                
+MulForward                              12        3267              2.88      2914                3.64      272             242               
+SliceBackward                           36        3666              3.23      2735                3.41      101             75                
+SliceForward                            48        3740              3.30      2320                2.90      77              48                
+TransposeForward                        60        3760              3.31      2095                2.62      62              34                
+CrossEntropyBackward                    1         2084              1.84      2043                2.55      2084            2043              
+TanhForward                             12        2289              2.02      1915                2.39      190             159               
+LayerNormBackward                       25        1998              1.76      1417                1.77      79              56                
+AddForward                              61        2804              2.47      1372                1.71      45              22                
+MulBackward                             12        1678              1.48      1335                1.67      139             111               
+PowForward                              12        1513              1.33      1250                1.56      126             104               
+AddBackward                             25        1728              1.52      1123                1.40      69              44                
+MulScalarBackward                       49        2350              2.07      1118                1.40      47              22                
+MatmulBackwardInput                     24        1318              1.16      726                 0.91      54              30                
+MatmulBackwardOther                     24        1213              1.07      685                 0.86      50              28                
+LayerNormForward                        25        1127              0.99      570                 0.71      45              22                
+LinearBackwardBias                      24        1162              1.02      568                 0.71      48              23                
+MatmulForward                           24        1199              1.06      562                 0.70      49              23                
+TanhBackward                            12        738               0.65      434                 0.54      61              36                
+PowBackward                             12        805               0.71      388                 0.48      67              32                
+SoftmaxBackward                         12        655               0.58      385                 0.48      54              32                
+MaskBackward                            12        654               0.58      374                 0.47      54              31                
+CrossEntropyForward                     1         438               0.39      370                 0.46      438             370               
+SoftmaxForward                          12        1908              1.68      338                 0.42      159             28                
+NoOpBackward                            60        2057              1.81      292                 0.36      34              4                 
+AddScalarBackward                       12        554               0.49      290                 0.36      46              24                
+NoOpForward                             60        1913              1.69      259                 0.32      31              4                 
+EqualsScalarForward                     12        492               0.43      224                 0.28      41              18                
+AddScalarForward                        12        563               0.50      214                 0.27      46              17                
+MaskForward                             12        469               0.41      185                 0.23      39              15                
+EmbeddingForward                        2         196               0.17      36                  0.04      98              18                
+Fill                                    1         27                0.02      5                   0.01      27              5                 
+
+Tag: Step_2
+Peak Device Memory Usage: 1472 MB
+Name                                    Count     Host Total(us)    Host %    Device Total(us)    Device %  Avg Host(us)    Avg Device(us)    
+LinearBackwardWeight                    49        14337             12.37     12798               15.11     292             261               
+LinearForward                           49        13122             11.32     11839               13.98     267             241               
+AccumulateGrad                          221       13470             11.62     8768                10.35     60              39                
+LinearBackwardInput                     49        8838              7.62      7620                9.00      180             155               
+MulScalarForward                        49        5457              4.71      4153                4.90      111             84                
+EmbeddingBackward                       2         4041              3.49      3961                4.68      2020            1980              
+TransposeBackward                       60        4695              4.05      3370                3.98      78              56                
+SliceForward                            48        5732              4.94      3244                3.83      119             67                
+MulForward                              12        3418              2.95      2961                3.50      284             246               
+SliceBackward                           36        3652              3.15      2927                3.46      101             81                
+TransposeForward                        60        4108              3.54      2862                3.38      68              47                
+TanhForward                             12        2435              2.10      2037                2.41      202             169               
+CrossEntropyBackward                    1         2098              1.81      2013                2.38      2098            2013              
+AddForward                              61        3171              2.74      1574                1.86      51              25                
+MulBackward                             12        1700              1.47      1366                1.61      141             113               
+PowForward                              12        1684              1.45      1329                1.57      140             110               
+MulScalarBackward                       49        2459              2.12      1310                1.55      50              26                
+AddBackward                             25        1770              1.53      1260                1.49      70              50                
+LayerNormBackward                       25        1823              1.57      1178                1.39      72              47                
+MatmulBackwardOther                     24        1257              1.08      782                 0.92      52              32                
+MatmulBackwardInput                     24        1175              1.01      643                 0.76      48              26                
+MatmulForward                           24        1157              1.00      633                 0.75      48              26                
+MaskBackward                            12        865               0.75      614                 0.72      72              51                
+LinearBackwardBias                      24        2406              2.08      607                 0.72      100             25                
+NoOpForward                             60        2114              1.82      600                 0.71      35              10                
+LayerNormForward                        25        1168              1.01      583                 0.69      46              23                
+TanhBackward                            12        853               0.74      527                 0.62      71              43                
+PowBackward                             12        855               0.74      458                 0.54      71              38                
+SoftmaxBackward                         12        664               0.57      423                 0.50      55              35                
+SoftmaxForward                          12        641               0.55      388                 0.46      53              32                
+AddScalarForward                        12        735               0.63      367                 0.43      61              30                
+CrossEntropyForward                     1         391               0.34      345                 0.41      391             345               
+AddScalarBackward                       12        562               0.48      291                 0.34      46              24                
+NoOpBackward                            60        1589              1.37      284                 0.34      26              4                 
+EqualsScalarForward                     12        525               0.45      251                 0.30      43              20                
+MaskForward                             12        745               0.64      219                 0.26      62              18                
+EmbeddingForward                        2         172               0.15      86                  0.10      86              43                
+Fill                                    1         42                0.04      20                  0.02      42              20                
+
+Tag: Step_3
+Peak Device Memory Usage: 1472 MB
+Name                                    Count     Host Total(us)    Host %    Device Total(us)    Device %  Avg Host(us)    Avg Device(us)    
+LinearBackwardWeight                    49        13474             12.54     12559               15.96     274             256               
+LinearForward                           49        12788             11.90     11768               14.95     260             240               
+AccumulateGrad                          221       12361             11.50     7217                9.17      55              32                
+LinearBackwardInput                     49        8287              7.71      7179                9.12      169             146               
+EmbeddingBackward                       2         3923              3.65      3874                4.92      1961            1937              
+MulScalarForward                        49        4818              4.48      3753                4.77      98              76                
+TransposeForward                        60        4435              4.13      2959                3.76      73              49                
+SliceForward                            48        3966              3.69      2942                3.74      82              61                
+MulForward                              12        3173              2.95      2910                3.70      264             242               
+TransposeBackward                       60        3998              3.72      2684                3.41      66              44                
+SliceBackward                           36        4467              4.16      2487                3.16      124             69                
+TanhForward                             12        2430              2.26      2117                2.69      202             176               
+CrossEntropyBackward                    1         1936              1.80      1919                2.44      1936            1919              
+AddForward                              61        3001              2.79      1554                1.97      49              25                
+MulBackward                             12        1638              1.52      1264                1.61      136             105               
+PowForward                              12        1523              1.42      1246                1.58      126             103               
+MulScalarBackward                       49        2241              2.09      1221                1.55      45              24                
+LayerNormBackward                       25        1523              1.42      1010                1.28      60              40                
+AddBackward                             25        1449              1.35      933                 1.19      57              37                
+MatmulBackwardInput                     24        1231              1.15      750                 0.95      51              31                
+MatmulForward                           24        1258              1.17      695                 0.88      52              28                
+LayerNormForward                        25        1178              1.10      674                 0.86      47              26                
+MatmulBackwardOther                     24        1260              1.17      557                 0.71      52              23                
+MaskBackward                            12        906               0.84      457                 0.58      75              38                
+LinearBackwardBias                      24        927               0.86      449                 0.57      38              18                
+SoftmaxForward                          12        657               0.61      428                 0.54      54              35                
+TanhBackward                            12        660               0.61      386                 0.49      55              32                
+NoOpForward                             60        1614              1.50      346                 0.44      26              5                 
+PowBackward                             12        612               0.57      334                 0.42      51              27                
+CrossEntropyForward                     1         359               0.33      330                 0.42      359             330               
+AddScalarForward                        12        602               0.56      319                 0.41      50              26                
+NoOpBackward                            60        1768              1.64      311                 0.40      29              5                 
+EqualsScalarForward                     12        556               0.52      302                 0.38      46              25                
+SoftmaxBackward                         12        591               0.55      292                 0.37      49              24                
+MaskForward                             12        472               0.44      218                 0.28      39              18                
+AddScalarBackward                       12        457               0.43      215                 0.27      38              17                
+EmbeddingForward                        2         901               0.84      33                  0.04      450             16                
+Fill                                    1         40                0.04      23                  0.03      40              23                
+
+Tag: Step_4
+Peak Device Memory Usage: 1472 MB
+Name                                    Count     Host Total(us)    Host %    Device Total(us)    Device %  Avg Host(us)    Avg Device(us)    
+LinearBackwardWeight                    49        13339             12.05     12027               14.57     272             245               
+LinearForward                           49        12260             11.07     11249               13.63     250             229               
+LinearBackwardInput                     49        8867              8.01      7793                9.44      180             159               
+AccumulateGrad                          221       13197             11.92     7287                8.83      59              32                
+MulScalarForward                        49        5458              4.93      4549                5.51      111             92                
+TransposeBackward                       60        5949              5.37      4496                5.45      99              74                
+EmbeddingBackward                       2         3774              3.41      3719                4.50      1887            1859              
+SliceForward                            48        4078              3.68      3107                3.76      84              64                
+SliceBackward                           36        3791              3.42      2988                3.62      105             83                
+MulForward                              12        3057              2.76      2829                3.43      254             235               
+TransposeForward                        60        4027              3.64      2773                3.36      67              46                
+TanhForward                             12        2215              2.00      1980                2.40      184             165               
+CrossEntropyBackward                    1         1869              1.69      1847                2.24      1869            1847              
+PowForward                              12        1879              1.70      1560                1.89      156             130               
+AddForward                              61        2600              2.35      1422                1.72      42              23                
+MulBackward                             12        1624              1.47      1344                1.63      135             112               
+LayerNormBackward                       25        1790              1.62      1191                1.44      71              47                
+AddBackward                             25        1702              1.54      1152                1.40      68              46                
+MulScalarBackward                       49        2168              1.96      1144                1.39      44              23                
+MatmulBackwardInput                     24        1312              1.19      805                 0.98      54              33                
+MatmulBackwardOther                     24        1170              1.06      676                 0.82      48              28                
+MatmulForward                           24        1136              1.03      669                 0.81      47              27                
+LinearBackwardBias                      24        1319              1.19      654                 0.79      54              27                
+LayerNormForward                        25        2458              2.22      610                 0.74      98              24                
+NoOpForward                             60        1698              1.53      523                 0.63      28              8                 
+SoftmaxForward                          12        801               0.72      511                 0.62      66              42                
+TanhBackward                            12        768               0.69      494                 0.60      64              41                
+NoOpBackward                            60        1797              1.62      414                 0.50      29              6                 
+PowBackward                             12        661               0.60      411                 0.50      55              34                
+MaskBackward                            12        643               0.58      399                 0.48      53              33                
+CrossEntropyForward                     1         401               0.36      349                 0.42      401             349               
+SoftmaxBackward                         12        626               0.57      346                 0.42      52              28                
+EqualsScalarForward                     12        551               0.50      332                 0.40      45              27                
+MaskForward                             12        536               0.48      323                 0.39      44              26                
+AddScalarForward                        12        487               0.44      250                 0.30      40              20                
+AddScalarBackward                       12        508               0.46      249                 0.30      42              20                
+EmbeddingForward                        2         136               0.12      49                  0.06      68              24                
+Fill                                    1         57                0.05      37                  0.04      57              37                
+
+Tag: Step_5
+Peak Device Memory Usage: 1472 MB
+Name                                    Count     Host Total(us)    Host %    Device Total(us)    Device %  Avg Host(us)    Avg Device(us)    
+LinearBackwardWeight                    49        15859             12.57     13426               16.37     323             274               
+LinearForward                           49        12863             10.19     11488               14.00     262             234               
+AccumulateGrad                          221       16862             13.36     7681                9.36      76              34                
+LinearBackwardInput                     49        9615              7.62      7650                9.33      196             156               
+EmbeddingBackward                       2         4312              3.42      4132                5.04      2156            2066              
+MulScalarForward                        49        5335              4.23      3859                4.70      108             78                
+TransposeBackward                       60        6132              4.86      3704                4.52      102             61                
+SliceBackward                           36        4823              3.82      3390                4.13      133             94                
+MulForward                              12        3186              2.52      2869                3.50      265             239               
+SliceForward                            48        4065              3.22      2866                3.49      84              59                
+TransposeForward                        60        4254              3.37      2820                3.44      70              47                
+TanhForward                             12        2429              1.92      2145                2.61      202             178               
+CrossEntropyBackward                    1         2205              1.75      2142                2.61      2205            2142              
+AddForward                              61        4485              3.55      1474                1.80      73              24                
+PowForward                              12        1677              1.33      1357                1.65      139             113               
+MulBackward                             12        1760              1.39      1280                1.56      146             106               
+AddBackward                             25        3316              2.63      990                 1.21      132             39                
+LayerNormBackward                       25        1919              1.52      861                 1.05      76              34                
+MulScalarBackward                       49        2701              2.14      821                 1.00      55              16                
+MatmulForward                           24        1217              0.96      706                 0.86      50              29                
+MatmulBackwardInput                     24        1511              1.20      679                 0.83      62              28                
+LayerNormForward                        25        1516              1.20      633                 0.77      60              25                
+MatmulBackwardOther                     24        1393              1.10      585                 0.71      58              24                
+CrossEntropyForward                     1         605               0.48      536                 0.65      605             536               
+LinearBackwardBias                      24        1707              1.35      467                 0.57      71              19                
+SoftmaxBackward                         12        831               0.66      442                 0.54      69              36                
+SoftmaxForward                          12        633               0.50      377                 0.46      52              31                
+MaskForward                             12        584               0.46      336                 0.41      48              28                
+PowBackward                             12        800               0.63      323                 0.39      66              26                
+NoOpForward                             60        1688              1.34      299                 0.36      28              4                 
+AddScalarForward                        12        533               0.42      289                 0.35      44              24                
+NoOpBackward                            60        2522              2.00      286                 0.35      42              4                 
+TanhBackward                            12        797               0.63      281                 0.34      66              23                
+MaskBackward                            12        766               0.61      269                 0.33      63              22                
+EqualsScalarForward                     12        497               0.39      254                 0.31      41              21                
+AddScalarBackward                       12        578               0.46      215                 0.26      48              17                
+EmbeddingForward                        2         151               0.12      76                  0.09      75              38                
+Fill                                    1         72                0.06      27                  0.03      72              27                
+
+Tag: Step_6
+Peak Device Memory Usage: 1472 MB
+Name                                    Count     Host Total(us)    Host %    Device Total(us)    Device %  Avg Host(us)    Avg Device(us)    
+LinearBackwardWeight                    49        14547             11.77     12709               16.22     296             259               
+LinearForward                           49        13684             11.08     12126               15.48     279             247               
+LinearBackwardInput                     49        9253              7.49      7682                9.80      188             156               
+MulScalarForward                        49        8905              7.21      7179                9.16      181             146               
+AccumulateGrad                          221       15482             12.53     7009                8.95      70              31                
+CrossEntropyBackward                    1         3716              3.01      3642                4.65      3716            3642              
+TanhForward                             12        3693              2.99      3269                4.17      307             272               
+EmbeddingBackward                       2         4323              3.50      2956                3.77      2161            1478              
+TransposeBackward                       60        4624              3.74      2878                3.67      77              47                
+SliceBackward                           36        3865              3.13      2813                3.59      107             78                
+TransposeForward                        60        4561              3.69      1983                2.53      76              33                
+SliceForward                            48        5305              4.29      1920                2.45      110             40                
+LayerNormBackward                       25        2025              1.64      1281                1.64      81              51                
+AddBackward                             25        1896              1.53      1119                1.43      75              44                
+AddForward                              61        3243              2.62      1108                1.41      53              18                
+MulScalarBackward                       49        2609              2.11      1085                1.38      53              22                
+MatmulBackwardInput                     24        1706              1.38      757                 0.97      71              31                
+MulBackward                             12        1320              1.07      638                 0.81      110             53                
+MatmulForward                           24        1606              1.30      612                 0.78      66              25                
+MatmulBackwardOther                     24        1396              1.13      564                 0.72      58              23                
+LinearBackwardBias                      24        1403              1.14      538                 0.69      58              22                
+AddScalarBackward                       12        853               0.69      496                 0.63      71              41                
+LayerNormForward                        25        1109              0.90      432                 0.55      44              17                
+CrossEntropyForward                     1         489               0.40      374                 0.48      489             374               
+TanhBackward                            12        738               0.60      367                 0.47      61              30                
+PowBackward                             12        650               0.53      329                 0.42      54              27                
+SoftmaxForward                          12        649               0.53      320                 0.41      54              26                
+MaskBackward                            12        645               0.52      288                 0.37      53              24                
+SoftmaxBackward                         12        650               0.53      284                 0.36      54              23                
+PowForward                              12        743               0.60      274                 0.35      61              22                
+AddScalarForward                        12        656               0.53      251                 0.32      54              20                
+NoOpBackward                            60        2076              1.68      231                 0.29      34              3                 
+MulForward                              12        571               0.46      217                 0.28      47              18                
+NoOpForward                             60        3176              2.57      192                 0.25      52              3                 
+MaskForward                             12        513               0.42      164                 0.21      42              13                
+EmbeddingForward                        2         348               0.28      149                 0.19      174             74                
+EqualsScalarForward                     12        493               0.40      103                 0.13      41              8                 
+Fill                                    1         36                0.03      9                   0.01      36              9                 
+
+Tag: Step_7
+Peak Device Memory Usage: 1472 MB
+Name                                    Count     Host Total(us)    Host %    Device Total(us)    Device %  Avg Host(us)    Avg Device(us)    
+MulForward                              12        21372             16.97     21100               21.84     1781            1758              
+LinearBackwardWeight                    49        13366             10.61     12114               12.54     272             247               
+LinearForward                           49        12353             9.81      11204               11.60     252             228               
+LinearBackwardInput                     49        9911              7.87      8618                8.92      202             175               
+AccumulateGrad                          221       13950             11.08     8343                8.63      63              37                
+EmbeddingBackward                       2         4039              3.21      3980                4.12      2019            1990              
+MulScalarForward                        49        4834              3.84      3573                3.70      98              72                
+TransposeBackward                       60        4453              3.54      2720                2.81      74              45                
+TanhForward                             12        2836              2.25      2569                2.66      236             214               
+TransposeForward                        60        3929              3.12      2503                2.59      65              41                
+SliceBackward                           36        3197              2.54      2427                2.51      88              67                
+SliceForward                            48        3399              2.70      2241                2.32      70              46                
+CrossEntropyBackward                    1         2039              1.62      2013                2.08      2039            2013              
+MulBackward                             12        2040              1.62      1667                1.73      170             138               
+PowForward                              12        1580              1.25      1291                1.34      131             107               
+AddForward                              61        2490              1.98      1175                1.22      40              19                
+LayerNormBackward                       25        1648              1.31      1153                1.19      65              46                
+AddBackward                             25        1630              1.29      964                 1.00      65              38                
+MulScalarBackward                       49        2012              1.60      946                 0.98      41              19                
+LinearBackwardBias                      24        1159              0.92      607                 0.63      48              25                
+MatmulBackwardInput                     24        1090              0.87      576                 0.60      45              24                
+MatmulBackwardOther                     24        1078              0.86      525                 0.54      44              21                
+MatmulForward                           24        1055              0.84      507                 0.52      43              21                
+LayerNormForward                        25        988               0.78      466                 0.48      39              18                
+CrossEntropyForward                     1         409               0.32      348                 0.36      409             348               
+MaskBackward                            12        588               0.47      338                 0.35      49              28                
+SoftmaxForward                          12        560               0.44      322                 0.33      46              26                
+SoftmaxBackward                         12        592               0.47      311                 0.32      49              25                
+NoOpBackward                            60        1873              1.49      309                 0.32      31              5                 
+MaskForward                             12        537               0.43      297                 0.31      44              24                
+PowBackward                             12        540               0.43      290                 0.30      45              24                
+TanhBackward                            12        1140              0.91      267                 0.28      95              22                
+AddScalarBackward                       12        589               0.47      266                 0.28      49              22                
+AddScalarForward                        12        566               0.45      225                 0.23      47              18                
+NoOpForward                             60        1499              1.19      185                 0.19      24              3                 
+EqualsScalarForward                     12        435               0.35      143                 0.15      36              11                
+Fill                                    1         42                0.03      23                  0.02      42              23                
+EmbeddingForward                        2         130               0.10      21                  0.02      65              10                
+
+Tag: Step_8
+Peak Device Memory Usage: 1472 MB
+Name                                    Count     Host Total(us)    Host %    Device Total(us)    Device %  Avg Host(us)    Avg Device(us)    
+LinearBackwardWeight                    49        13963             12.87     12497               16.68     284             255               
+LinearForward                           49        13706             12.64     10960               14.63     279             223               
+AccumulateGrad                          221       15485             14.28     8831                11.79     70              39                
+LinearBackwardInput                     49        8028              7.40      6824                9.11      163             139               
+MulScalarForward                        49        5937              5.47      4802                6.41      121             98                
+EmbeddingBackward                       2         3913              3.61      3847                5.13      1956            1923              
+MulForward                              12        3268              3.01      2961                3.95      272             246               
+SliceForward                            48        3802              3.51      2300                3.07      79              47                
+TransposeForward                        60        4047              3.73      2268                3.03      67              37                
+TransposeBackward                       60        3733              3.44      2256                3.01      62              37                
+CrossEntropyBackward                    1         2232              2.06      2182                2.91      2232            2182              
+SliceBackward                           36        3017              2.78      2164                2.89      83              60                
+TanhForward                             12        2326              2.14      2007                2.68      193             167               
+MulBackward                             12        1639              1.51      1289                1.72      136             107               
+PowForward                              12        1551              1.43      1202                1.60      129             100               
+AddForward                              61        2789              2.57      998                 1.33      45              16                
+AddBackward                             25        1400              1.29      837                 1.12      56              33                
+LayerNormBackward                       25        1370              1.26      812                 1.08      54              32                
+MulScalarBackward                       49        2083              1.92      801                 1.07      42              16                
+MatmulBackwardInput                     24        1184              1.09      521                 0.70      49              21                
+MatmulBackwardOther                     24        963               0.89      468                 0.62      40              19                
+SoftmaxForward                          12        712               0.66      437                 0.58      59              36                
+MatmulForward                           24        1102              1.02      425                 0.57      45              17                
+CrossEntropyForward                     1         419               0.39      379                 0.51      419             379               
+LinearBackwardBias                      24        966               0.89      371                 0.50      40              15                
+PowBackward                             12        685               0.63      364                 0.49      57              30                
+LayerNormForward                        25        941               0.87      349                 0.47      37              13                
+TanhBackward                            12        632               0.58      322                 0.43      52              26                
+MaskBackward                            12        541               0.50      248                 0.33      45              20                
+SoftmaxBackward                         12        524               0.48      248                 0.33      43              20                
+NoOpBackward                            60        1698              1.57      219                 0.29      28              3                 
+AddScalarBackward                       12        506               0.47      202                 0.27      42              16                
+AddScalarForward                        12        406               0.37      147                 0.20      33              12                
+MaskForward                             12        462               0.43      131                 0.17      38              10                
+NoOpForward                             60        1745              1.61      124                 0.17      29              2                 
+EqualsScalarForward                     12        443               0.41      113                 0.15      36              9                 
+EmbeddingForward                        2         191               0.18      21                  0.03      95              10                
+Fill                                    1         45                0.04      5                   0.01      45              5                 
+
+Tag: Step_9
+Peak Device Memory Usage: 1696 MB
+Name                                    Count     Host Total(us)    Host %    Device Total(us)    Device %  Avg Host(us)    Avg Device(us)    
+LinearForward                           2940      778651            30.32     697761              38.43     264             237               
+MulScalarForward                        2881      318933            12.42     243752              13.43     110             84                
+SliceForward                            2880      257471            10.02     178143              9.81      89              61                
+TransposeForward                        3600      263149            10.25     169775              9.35      73              47                
+SoftmaxForward                          779       152946            5.95      130362              7.18      196             167               
+AddForward                              3660      181592            7.07      82504               4.54      49              22                
+TanhForward                             720       93971             3.66      75839               4.18      130             105               
+MatmulForward                           1440      78476             3.06      42422               2.34      54              29                
+LayerNormForward                        1500      72248             2.81      34098               1.88      48              22                
+PowForward                              720       41742             1.63      20402               1.12      57              28                
+NoOpForward                             3600      111247            4.33      20333               1.12      30              5                 
+MulForward                              720       38995             1.52      19982               1.10      54              27                
+MaskForward                             720       33784             1.32      16639               0.92      46              23                
+AddScalarForward                        720       33310             1.30      15883               0.87      46              22                
+EqualsScalarForward                     720       31744             1.24      13180               0.73      44              18                
+LinearBackwardWeight                    49        13811             0.54      12380               0.68      281             252               
+AccumulateGrad                          221       14943             0.58      9880                0.54      67              44                
+LinearBackwardInput                     49        9923              0.39      7450                0.41      202             152               
+EmbeddingBackward                       2         4411              0.17      4301                0.24      2205            2150              
+EmbeddingForward                        120       9974              0.39      3697                0.20      83              30                
+TransposeBackward                       60        4641              0.18      3150                0.17      77              52                
+SliceBackward                           36        3848              0.15      2877                0.16      106             79                
+CrossEntropyBackward                    1         1952              0.08      1931                0.11      1952            1931              
+MulBackward                             12        1805              0.07      1368                0.08      150             114               
+LayerNormBackward                       25        1763              0.07      1128                0.06      70              45                
+MulScalarBackward                       49        2289              0.09      1114                0.06      46              22                
+AddBackward                             25        1605              0.06      1020                0.06      64              40                
+LinearBackwardBias                      24        1236              0.05      652                 0.04      51              27                
+MatmulBackwardInput                     24        1221              0.05      640                 0.04      50              26                
+MatmulBackwardOther                     24        1173              0.05      612                 0.03      48              25                
+NoOpBackward                            60        2029              0.08      366                 0.02      33              6                 
+PowBackward                             12        649               0.03      352                 0.02      54              29                
+CrossEntropyForward                     1         391               0.02      352                 0.02      391             352               
+MaskBackward                            12        606               0.02      342                 0.02      50              28                
+TanhBackward                            12        629               0.02      341                 0.02      52              28                
+SoftmaxBackward                         12        603               0.02      331                 0.02      50              27                
+AddScalarBackward                       12        574               0.02      275                 0.02      47              22                
+Fill                                    1         35                0.00      17                  0.00      35              17                
+
+Tag: Untagged
+Peak Device Memory Usage: 0 MB
+Name                                    Count     Host Total(us)    Host %    Device Total(us)    Device %  Avg Host(us)    Avg Device(us)    
+NoOpForward                             12        12                0.02      0                   0.00      1               0                 
+TrilForward                             12        50342             99.98     0                   0.00      4195            0                 
