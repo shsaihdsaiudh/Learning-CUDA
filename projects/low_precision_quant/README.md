@@ -69,8 +69,7 @@ make BUILD_DIR=build-had WITH_HADAMARD=1 \
 打开后配置文件中可设置 `hadamard = "off|chunk128"`（默认 `off`，不影响软件
 路径输出）。chunk128 要求输入列数能被 128 整除且 `output_type = "fp16"`；
 旋转计入量化计时、逆旋转计入反量化计时。未用 `WITH_HADAMARD=1` 构建时设置
-`hadamard = "chunk128"` 会直接报错而不是静默忽略。真实权重上的误差表现见
-[中文总结报告](docs/report.zh-CN.md) 第 10 节。
+`hadamard = "chunk128"` 会直接报错而不是静默忽略。
 
 ## 输入与运行
 
