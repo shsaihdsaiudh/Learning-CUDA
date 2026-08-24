@@ -92,6 +92,10 @@ output[i, j] = input[i, j] * rsqrt(mean_square + eps) * weight[j]
 - [MXFP8/NVFP4 低精度模拟与反量化（CUDA）](projects/low_precision_quant/README.md)：
   在普通 CUDA GPU 上实现 E4M3/E8M0/E2M1 软件编码、MXFP8/NVFP4 缩放、
   packed FP4、反量化、文件 I/O、误差统计与性能测试。
+- [BF16 核函数优化（CUDA + 训练）](projects/bf16_kernel_opt/README.md)：
+  优化 InfiniTrain GPT2 BF16 训练的核函数与端到端性能（BinaryBackward
+  广播重写、Cast 机制、融合 GELU、EmbeddingBackward），含 PyTorch
+  对照基线、profiler 数据及中文总结报告。
 
 ## 编译与运行
 
