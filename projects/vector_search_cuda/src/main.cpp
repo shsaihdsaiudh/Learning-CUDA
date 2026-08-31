@@ -15,6 +15,7 @@
 
 namespace {
 
+// 命令行参数表: "--key value" 或裸开关 "--flag"(值为 "true")。
 using Options = std::unordered_map<std::string, std::string>;
 
 Options parse_options(int argc, char** argv, int begin) {
@@ -23,6 +24,7 @@ Options parse_options(int argc, char** argv, int begin) {
     const std::string key = argv[i];
     if (key.rfind("--", 0) != 0) throw std::runtime_error("expected option, got: " + key);
     if (i + 1 >= argc || std::string(argv[i + 1]).rfind("--", 0) == 0) {
+      // 下一个参数是另一个选项或没有值 → 当作布尔开关
       options[key] = "true";
     } else {
       options[key] = argv[++i];
@@ -31,18 +33,21 @@ Options parse_options(int argc, char** argv, int begin) {
   return options;
 }
 
+// 读取必填选项,缺失即报错。
 const std::string& required(const Options& options, const std::string& key) {
   const auto found = options.find(key);
   if (found == options.end()) throw std::runtime_error("missing required option: " + key);
   return found->second;
 }
 
+// 读取可选选项,缺失时用 fallback。
 std::string optional(const Options& options, const std::string& key,
                      const std::string& fallback = {}) {
   const auto found = options.find(key);
   return found == options.end() ? fallback : found->second;
 }
 
+// 读取无符号整数选项,严格拒绝空串/负数/带尾字符的输入。
 std::uint64_t unsigned_option(const Options& options, const std::string& key,
                               std::uint64_t fallback = 0, bool is_required = false) {
   const auto found = options.find(key);
@@ -65,6 +70,9 @@ vs::DType parse_dtype(const std::string& value) {
   throw std::runtime_error("dtype must be fp32 or fp16");
 }
 
+// 生成有聚类结构的测试数据,让 IVF 的 k-means 有据可依。
+// 流程:先撒 clusters 个高斯"簇中心",每个向量由"随机簇中心 + 噪声"生成。
+// database 参数非空时表示生成查询:从库里随机抽向量再加更小噪声,使真值有区分度。
 vs::VectorDataset make_clustered(std::uint64_t count, std::uint32_t dim,
                                  std::uint32_t clusters, std::uint64_t seed,
                                  const vs::VectorDataset* database = nullptr) {
@@ -89,6 +97,7 @@ vs::VectorDataset make_clustered(std::uint64_t count, std::uint32_t dim,
     }
     return data;
   }
+  // 生成向量库:随机簇中心 + 噪声
   std::vector<float> centers(static_cast<std::size_t>(clusters) * dim);
   for (float& value : centers) value = center_distribution(random);
   std::uniform_int_distribution<std::uint32_t> choose_cluster(0, clusters - 1);
@@ -102,6 +111,7 @@ vs::VectorDataset make_clustered(std::uint64_t count, std::uint32_t dim,
   return data;
 }
 
+// 打印一行性能摘要。
 void print_metrics(const vs::SearchMetrics& metrics) {
   std::cout << std::fixed << std::setprecision(3)
             << "total_ms=" << metrics.total_ms << " gpu_ms=" << metrics.gpu_ms
@@ -115,6 +125,8 @@ void print_metrics(const vs::SearchMetrics& metrics) {
   std::cout << '\n';
 }
 
+// 正确性核对:GPU 结果必须与 CPU 参考一致。
+// ID 要求完全一致;score 允许浮点相对容差。
 void verify_same(const vs::SearchResult& actual, const vs::SearchResult& expected,
                  float tolerance, const std::string& label) {
   if (actual.num_queries != expected.num_queries || actual.top_k != expected.top_k) {
@@ -131,6 +143,10 @@ void verify_same(const vs::SearchResult& actual, const vs::SearchResult& expecte
   }
 }
 
+// 冒烟测试:跑一遍核心路径,失败即抛异常。覆盖:
+//  - CPU Exact vs GPU Exact(K=1/10/50/100)
+//  - FP16 文件保存/加载往返
+//  - IVF 构建/保存/加载,以及 nprobe=nlist 与 Exact 等价
 void self_test() {
   std::string reason;
   if (!vs::cuda_available(&reason)) throw std::runtime_error("CUDA unavailable: " + reason);
@@ -139,8 +155,10 @@ void self_test() {
       std::filesystem::temp_directory_path() / ("vector_search_self_test_" + std::to_string(stamp));
   std::filesystem::create_directories(temporary);
   try {
+    // 生成 513 个向量(非整 block 的 N)和 17 个查询,验证尾部处理。
     auto database = make_clustered(513, 32, 8, 11);
     auto queries = make_clustered(17, 32, 8, 12, &database);
+    // 把前几个数据库向量原样拷进查询,保证查询有"标准答案"。
     std::copy_n(database.values.data(), database.dim,
                 database.values.data() + database.dim);
     std::copy_n(database.values.data(), database.dim, queries.values.data());
@@ -153,6 +171,7 @@ void self_test() {
       if (k == 10) exact = gpu;
     }
 
+    // FP16 向量库 + FP32 查询文件的往返验证。
     const auto vectors_path = (temporary / "vectors.fp16.bin").string();
     const auto queries_path = (temporary / "queries.fp32.bin").string();
     vs::save_vectors(vectors_path, database, false, vs::DType::kFp16);
@@ -164,6 +183,7 @@ void self_test() {
       throw std::runtime_error("vector file round-trip failed");
     }
 
+    // FP16 转换的边界值:subnormal、Inf、normal、最大有限值。
     vs::VectorDataset half_edges;
     half_edges.count = 5;
     half_edges.dim = 1;
@@ -176,11 +196,13 @@ void self_test() {
       throw std::runtime_error("FP16 edge-value round-trip failed");
     }
 
+    // 用 FP16 读入的库做一次 GPU Exact 对照。
     vs::FlatGpuIndex fp16_index(loaded_vectors);
     verify_same(fp16_index.search(loaded_queries, 10, 7),
                 vs::cpu_exact_search(loaded_vectors, loaded_queries, 10),
                 2e-5f, "FP16 file GPU exact vs CPU");
 
+    // IVF 构建/保存/加载,再验证 nprobe=nlist 时与 Exact 逐 ID 等价。
     vs::SearchConfig config;
     config.nlist = 8;
     config.nprobe = 8;
@@ -194,6 +216,7 @@ void self_test() {
     vs::IvfGpuIndex ivf(loaded);
     const auto all_lists = ivf.search(queries, 10, config.nlist, config.batch_size);
     verify_same(all_lists, exact, 1e-6f, "IVF nprobe=nlist vs exact");
+    // 缩小 nprobe 做近似搜索,并检查 recall 是否在合理范围。
     const auto approximate = ivf.search(queries, 10, 4, config.batch_size);
     const auto quality = vs::measure_quality(approximate, exact);
     if (quality.recall_at_k < 0.5 || !std::isfinite(quality.mean_distance_error)) {
@@ -208,6 +231,7 @@ void self_test() {
   }
 }
 
+// CLI 使用说明。
 void usage() {
   std::cout <<
       "Usage:\n"
@@ -220,6 +244,7 @@ void usage() {
 
 }  // namespace
 
+// 命令分发入口:第一个参数是子命令,其余是 --key value 选项。
 int main(int argc, char** argv) {
   try {
     if (argc < 2 || std::string(argv[1]) == "--help" || std::string(argv[1]) == "help") {
@@ -228,11 +253,14 @@ int main(int argc, char** argv) {
     }
     const std::string command = argv[1];
     const Options options = parse_options(argc, argv, 2);
+
     if (command == "self-test") {
       self_test();
       return 0;
     }
+
     if (command == "generate") {
+      // 生成有聚类结构的向量库和查询集,各自存为二进制文件。
       const auto count = unsigned_option(options, "--num-vectors", 0, true);
       const auto query_count = unsigned_option(options, "--num-queries", 0, true);
       const auto dim64 = unsigned_option(options, "--dim", 0, true);
@@ -251,7 +279,9 @@ int main(int argc, char** argv) {
     }
 
     const auto config = vs::load_config(required(options, "--config"));
+
     if (command == "build") {
+      // 离线建 IVF 索引:加载向量库 → k-means 聚类 → 存成 .ivf。
       const auto database = vs::load_vectors(required(options, "--vectors"), false);
       vs::SearchMetrics metrics;
       const auto index = vs::build_ivf_flat(database, config, &metrics);
@@ -262,7 +292,9 @@ int main(int argc, char** argv) {
                 << " nlist=" << index.nlist << " build_ms=" << metrics.build_ms << '\n';
       return 0;
     }
+
     if (command == "cpu") {
+      // 纯 CPU 参考搜索,通常用于生成 ground truth。
       const auto database = vs::load_vectors(required(options, "--vectors"), false);
       const auto queries = vs::load_vectors(required(options, "--queries"), true);
       vs::SearchMetrics metrics;
@@ -273,7 +305,9 @@ int main(int argc, char** argv) {
       print_metrics(metrics);
       return 0;
     }
+
     if (command == "search") {
+      // 在线检索:按 search_mode 分流到 Exact 或 IVF。
       const auto queries = vs::load_vectors(required(options, "--queries"), true);
       vs::SearchMetrics metrics;
       vs::SearchResult result;
@@ -281,6 +315,7 @@ int main(int argc, char** argv) {
         const auto database = vs::load_vectors(required(options, "--vectors"), false);
         vs::FlatGpuIndex index(database);
         result = index.search(queries, config.top_k, config.batch_size, &metrics);
+        // --cpu-baseline:同数据跑一遍 CPU,逐 ID 核对,并统计加速比。
         if (options.count("--cpu-baseline")) {
           vs::SearchMetrics cpu_metrics;
           const auto cpu = vs::cpu_exact_search(database, queries, config.top_k, &cpu_metrics);
@@ -289,6 +324,7 @@ int main(int argc, char** argv) {
           metrics.speedup_vs_cpu = cpu_metrics.total_ms / metrics.total_ms;
         }
       } else {
+        // IVF:加载建好的索引,传入 nprobe/batch_size 做近似搜索。
         const auto host_index = vs::load_index(required(options, "--index"));
         vs::IvfGpuIndex index(host_index);
         result = index.search(queries, config.top_k, config.nprobe, config.batch_size, &metrics);
@@ -296,6 +332,7 @@ int main(int argc, char** argv) {
       vs::save_results(required(options, "--output"), result);
       const auto performance = optional(options, "--performance");
       if (!performance.empty()) vs::save_performance_log(performance, config, metrics);
+      // --ground-truth:与 Exact 结果对比,输出 recall 等质量指标。
       const auto ground_truth_path = optional(options, "--ground-truth");
       if (!ground_truth_path.empty()) {
         const auto quality = vs::measure_quality(result, vs::load_results(ground_truth_path));
