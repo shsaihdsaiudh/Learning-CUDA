@@ -1,0 +1,26 @@
+device: NVIDIA GeForce RTX 5090
+case                        dtype     op    bcastB          us
+[ 65536, 768]  bfloat16  mul   False        574.3
+[ 65536, 768]  bfloat16  mul   True         532.5
+[ 65536, 768]  bfloat16  add   False        454.5
+[ 65536, 768]  bfloat16  add   True         332.6
+[ 65536, 768]  float32   mul   False       1149.3
+[ 65536, 768]  float32   mul   True        1042.6
+[ 65536, 768]  float32   add   False        910.3
+[ 65536, 768]  float32   add   True         659.7
+[  8192,3072]  bfloat16  mul   False        287.0
+[  8192,3072]  bfloat16  mul   True         256.5
+[  8192,3072]  bfloat16  add   False        227.1
+[  8192,3072]  bfloat16  add   True         152.9
+[  8192,3072]  float32   mul   False        575.8
+[  8192,3072]  float32   mul   True         518.8
+[  8192,3072]  float32   add   False        454.8
+[  8192,3072]  float32   add   True         322.0
+[262144, 768]  bfloat16  mul   False       2297.1
+[262144, 768]  bfloat16  mul   True        2074.9
+[262144, 768]  bfloat16  add   False       1820.7
+[262144, 768]  bfloat16  add   True        1305.9
+[262144, 768]  float32   mul   False       4595.9
+[262144, 768]  float32   mul   True        4143.1
+[262144, 768]  float32   add   False       3636.7
+[262144, 768]  float32   add   True        2608.1

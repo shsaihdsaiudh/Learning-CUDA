@@ -1,0 +1,199 @@
+
+===== phase 1: remote environment =====
+$ nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader
+NVIDIA GeForce RTX 5090, 610.43.02, 32607 MiB
+$ /usr/local/cuda/bin/nvcc --version | tail -1; cmake --version | head -1
+Build cuda_12.8.r12.8/compiler.35404655_0
+cmake version 3.31.4
+$ python3 -c "import torch; print('torch', torch.__version__, 'cuda', torch.version.cuda)"
+torch 2.6.0a0+ecf3bae40a.nv25.01 cuda 12.8
+
+===== phase 2: upload + extract =====
+$ git config --global --add safe.directory '*'
+$ test -f /root/bf16_verify/InfiniTrain/.verify_extracted && echo FOUND || echo MISSING
+FOUND
+already extracted, skipping upload
+
+===== phase 3: build optimized (master) + compile bench =====
+$ cd /root/bf16_verify/InfiniTrain && rm -rf build-verify && export PATH=/usr/local/cuda/bin:$PATH && cmake -S . -B build-verify -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc -DUSE_CUDA=ON -DUSE_NCCL=OFF -DINFINITRAIN_CUDA_ARCHITECTURES=120 > build-verify-cmake.log 2>&1 && tail -3 build-verify-cmake.log
+-- Configuring done (7.0s)
+-- Generating done (0.1s)
+-- Build files have been written to: /root/bf16_verify/InfiniTrain/build-verify
+$ cd /root/bf16_verify/InfiniTrain && nice -n 10 ninja -C build-verify -j32 infini_train infini_train_cuda_kernels infini_train_cpu_kernels > build-verify-build.log 2>&1 && tail -2 build-verify-build.log
+[148/149] Linking CUDA static library libinfini_train_cuda_kernels.a
+[149/149] Linking CXX static library libinfini_train.a
+$ cd /root/bf16_verify/InfiniTrain && g++ -O2 -std=c++20 -DGLOG_USE_GLOG_EXPORT -DUSE_CUDA=1 bench/binary_backward_bench.cc -o bench/bbb_opt -I. -Ithird_party/eigen -Ithird_party/glog/src -Ibuild-verify/third_party/glog -Ithird_party/gflags/include -I/usr/local/cuda/include -Wl,--whole-archive build-verify/libinfini_train.a build-verify/libinfini_train_cuda_kernels.a build-verify/libinfini_train_cpu_kernels.a -Wl,--no-whole-archive build-verify/third_party/glog/libglog.so $(ls build-verify/third_party/gflags/libgflags_nothreads.so build-verify/third_party/gflags/libgflags_nothreads.a 2>/dev/null | head -1) -L/usr/local/cuda/lib64 -lcudart -lcublas -lcuda -lgomp
+
+===== phase 4: build baseline 3b9e3da + compile bench =====
+$ cd /root/bf16_verify && rm -rf it-base && git clone -q InfiniTrain it-base && cd it-base && git checkout -q 3b9e3da && rm -rf third_party/eigen third_party/gflags third_party/glog third_party/googletest && cp -a ../InfiniTrain/third_party/eigen third_party/eigen && cp -a ../InfiniTrain/third_party/gflags third_party/gflags && cp -a ../InfiniTrain/third_party/glog third_party/glog && cp -a ../InfiniTrain/third_party/googletest third_party/googletest && sed -i 's/CUDA_ARCHITECTURES "75;80;90"/CUDA_ARCHITECTURES "120"/' CMakeLists.txt && grep -n 'CUDA_ARCHITECTURES' CMakeLists.txt && cp ../InfiniTrain/bench/binary_backward_bench.cc bench/ && cp ../InfiniTrain/bench/torch_binary_backward_bench.py bench/ || mkdir -p bench
+107:  set_target_properties(infini_train_cuda_kernels PROPERTIES CUDA_ARCHITECTURES "120")
+cp: cannot create regular file 'bench/': Not a directory
+$ cd /root/bf16_verify/it-base && cp ../InfiniTrain/bench/binary_backward_bench.cc bench/binary_backward_bench.cc
+$ cd /root/bf16_verify/it-base && rm -rf build-verify && export PATH=/usr/local/cuda/bin:$PATH && cmake -S . -B build-verify -GNinja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CUDA_COMPILER=/usr/local/cuda/bin/nvcc -DUSE_CUDA=ON -DUSE_NCCL=OFF  > build-verify-cmake.log 2>&1 && tail -3 build-verify-cmake.log
+-- Configuring done (7.2s)
+-- Generating done (0.1s)
+-- Build files have been written to: /root/bf16_verify/it-base/build-verify
+$ cd /root/bf16_verify/it-base && nice -n 10 ninja -C build-verify -j32 infini_train infini_train_cuda_kernels infini_train_cpu_kernels > build-verify-build.log 2>&1 && tail -2 build-verify-build.log
+[146/147] Linking CUDA static library libinfini_train_cuda_kernels.a
+[147/147] Linking CXX static library libinfini_train.a
+$ cd /root/bf16_verify/it-base && g++ -O2 -std=c++20 -DGLOG_USE_GLOG_EXPORT -DUSE_CUDA=1 bench/binary_backward_bench.cc -o bench/bbb_base -I. -Ithird_party/eigen -Ithird_party/glog/src -Ibuild-verify/third_party/glog -Ithird_party/gflags/include -I/usr/local/cuda/include -Wl,--whole-archive build-verify/libinfini_train.a build-verify/libinfini_train_cuda_kernels.a build-verify/libinfini_train_cpu_kernels.a -Wl,--no-whole-archive build-verify/third_party/glog/libglog.so $(ls build-verify/third_party/gflags/libgflags_nothreads.so build-verify/third_party/gflags/libgflags_nothreads.a 2>/dev/null | head -1) -L/usr/local/cuda/lib64 -lcudart -lcublas -lcuda -lgomp
+
+===== phase 5: run benchmarks (waiting for GPU idle before each) =====
+$ nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits
+0, 2
+$ nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader
+GPU idle (util 0%, mem 2 MiB)
+$ cd /root/bf16_verify/it-base && LD_LIBRARY_PATH=build-verify/third_party/glog:build-verify/third_party/gflags ./bench/bbb_base
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[mul  ] a=[65536,768] b_bcast=false bfloat16    323.2 us  (~1557 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[mul  ] a=[65536,768] b_bcast=true  bfloat16   1098.1 us  (~458 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[mul  ] a=[65536,768] b_bcast=true  bfloat16    756.4 us  (~665 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[add  ] a=[65536,768] b_bcast=false bfloat16      0.1 us  (~6026299 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[add  ] a=[65536,768] b_bcast=true  bfloat16   1056.4 us  (~476 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[mul  ] a=[65536,768] b_bcast=false float32     646.8 us  (~1556 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[mul  ] a=[65536,768] b_bcast=true  float32     717.6 us  (~1403 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[mul  ] a=[65536,768] b_bcast=true  float32     785.0 us  (~1282 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[add  ] a=[65536,768] b_bcast=false float32       0.1 us  (~12216418 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[add  ] a=[65536,768] b_bcast=true  float32     704.8 us  (~1428 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[mul  ] a=[8192,3072] b_bcast=false bfloat16    161.7 us  (~1557 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[mul  ] a=[8192,3072] b_bcast=true  bfloat16   1752.8 us  (~144 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[mul  ] a=[8192,3072] b_bcast=true  bfloat16    372.7 us  (~675 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[add  ] a=[8192,3072] b_bcast=false bfloat16      0.1 us  (~3048186 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[add  ] a=[8192,3072] b_bcast=true  bfloat16   1675.8 us  (~150 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[mul  ] a=[8192,3072] b_bcast=false float32     323.5 us  (~1556 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[mul  ] a=[8192,3072] b_bcast=true  float32     268.3 us  (~1876 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[mul  ] a=[8192,3072] b_bcast=true  float32     410.5 us  (~1226 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[add  ] a=[8192,3072] b_bcast=false float32       0.1 us  (~6014776 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[add  ] a=[8192,3072] b_bcast=true  float32     247.0 us  (~2038 GB/s)
+$ nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits
+0, 2
+$ nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader
+$ nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits
+0, 2
+$ nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader
+GPU idle (util 0%, mem 2 MiB)
+$ cd /root/bf16_verify/InfiniTrain && LD_LIBRARY_PATH=build-verify/third_party/glog:build-verify/third_party/gflags ./bench/bbb_opt
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[mul  ] a=[65536,768] b_bcast=false bfloat16    323.3 us  (~1557 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[mul  ] a=[65536,768] b_bcast=true  bfloat16    294.6 us  (~1708 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[mul  ] a=[65536,768] b_bcast=true  bfloat16    289.5 us  (~1739 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[add  ] a=[65536,768] b_bcast=false bfloat16      0.2 us  (~2494630 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[add  ] a=[65536,768] b_bcast=true  bfloat16    236.2 us  (~2131 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[mul  ] a=[65536,768] b_bcast=false float32     646.9 us  (~1556 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[mul  ] a=[65536,768] b_bcast=true  float32     513.7 us  (~1960 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[mul  ] a=[65536,768] b_bcast=true  float32     510.7 us  (~1971 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[add  ] a=[65536,768] b_bcast=false float32       0.1 us  (~12029552 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[add  ] a=[65536,768] b_bcast=true  float32     391.9 us  (~2569 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[mul  ] a=[8192,3072] b_bcast=false bfloat16    161.7 us  (~1556 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[mul  ] a=[8192,3072] b_bcast=true  bfloat16    136.7 us  (~1840 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[mul  ] a=[8192,3072] b_bcast=true  bfloat16    126.6 us  (~1988 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[add  ] a=[8192,3072] b_bcast=false bfloat16      0.1 us  (~2918115 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-02)
+[add  ] a=[8192,3072] b_bcast=true  bfloat16    102.1 us  (~2464 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[mul  ] a=[8192,3072] b_bcast=false float32     323.5 us  (~1556 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[mul  ] a=[8192,3072] b_bcast=true  float32     257.1 us  (~1957 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[mul  ] a=[8192,3072] b_bcast=true  float32     254.5 us  (~1978 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[add  ] a=[8192,3072] b_bcast=false float32       0.1 us  (~5890877 GB/s)
+  correctness: PASS (ga max rel err 0.00e+00, gb max rel err 0.00e+00, tol 1e-05)
+[add  ] a=[8192,3072] b_bcast=true  float32     200.2 us  (~2514 GB/s)
+$ nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits
+0, 2
+$ nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader
+$ nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits
+0, 2
+$ nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader
+GPU idle (util 0%, mem 2 MiB)
+$ cd /root/bf16_verify/InfiniTrain && python3 bench/torch_binary_backward_bench.py
+device: NVIDIA GeForce RTX 5090
+case                        dtype     op    bcastB          us
+[ 65536, 768]  bfloat16  mul   False        574.3
+[ 65536, 768]  bfloat16  mul   True         532.5
+[ 65536, 768]  bfloat16  add   False        454.5
+[ 65536, 768]  bfloat16  add   True         332.6
+[ 65536, 768]  float32   mul   False       1149.3
+[ 65536, 768]  float32   mul   True        1042.6
+[ 65536, 768]  float32   add   False        910.3
+[ 65536, 768]  float32   add   True         659.7
+[  8192,3072]  bfloat16  mul   False        287.0
+[  8192,3072]  bfloat16  mul   True         256.5
+[  8192,3072]  bfloat16  add   False        227.1
+[  8192,3072]  bfloat16  add   True         152.9
+[  8192,3072]  float32   mul   False        575.8
+[  8192,3072]  float32   mul   True         518.8
+[  8192,3072]  float32   add   False        454.8
+[  8192,3072]  float32   add   True         322.0
+[262144, 768]  bfloat16  mul   False       2297.1
+[262144, 768]  bfloat16  mul   True        2074.9
+[262144, 768]  bfloat16  add   False       1820.7
+[262144, 768]  bfloat16  add   True        1305.9
+[262144, 768]  float32   mul   False       4595.9
+[262144, 768]  float32   mul   True        4143.1
+[262144, 768]  float32   add   False       3636.7
+[262144, 768]  float32   add   True        2608.1
+$ nvidia-smi --query-gpu=utilization.gpu,memory.used --format=csv,noheader,nounits
+0, 2
+$ nvidia-smi --query-compute-apps=pid,used_memory --format=csv,noheader
+
+===== phase 6: verdict =====
+correctness: baseline 20 PASS/0 FAIL, optimized 20 PASS/0 FAIL
+
+case                                           base us    opt us  torch us  base/opt torch/opt
+mul bfloat16 no-bcast [65536,768]                  323       323       574      1.0x     1.78x
+mul bfloat16 row-bcast [65536,768]                1098       295       532      3.7x     1.81x
+mul bfloat16 col-bcast [65536,768]                 756       290         0      2.6x      nanx
+add bfloat16 no-bcast [65536,768]                    0         0       454      0.5x  2272.50x
+add bfloat16 row-bcast [65536,768]                1056       236       333      4.5x     1.41x
+mul float32 no-bcast [65536,768]                   647       647      1149      1.0x     1.78x
+mul float32 row-bcast [65536,768]                  718       514      1043      1.4x     2.03x
+mul float32 col-bcast [65536,768]                  785       511         0      1.5x      nanx
+add float32 no-bcast [65536,768]                     0         0       910      1.0x  9103.00x
+add float32 row-bcast [65536,768]                  705       392       660      1.8x     1.68x
+mul bfloat16 no-bcast [8192,3072]                  162       162       287      1.0x     1.77x
+mul bfloat16 row-bcast [8192,3072]                1753       137       256     12.8x     1.88x
+mul bfloat16 col-bcast [8192,3072]                 373       127         0      2.9x      nanx
+add bfloat16 no-bcast [8192,3072]                    0         0       227      1.0x  2271.00x
+add bfloat16 row-bcast [8192,3072]                1676       102       153     16.4x     1.50x
+mul float32 no-bcast [8192,3072]                   324       324       576      1.0x     1.78x
+mul float32 row-bcast [8192,3072]                  268       257       519      1.0x     2.02x
+mul float32 col-bcast [8192,3072]                  410       254         0      1.6x      nanx
+add float32 no-bcast [8192,3072]                     0         0       455      1.0x  4548.00x
+add float32 row-bcast [8192,3072]                  247       200       322      1.2x     1.61x
+
+VERDICT: MISMATCHES FOUND
+  - add bfloat16 no-bcast [65536,768]: no-broadcast regressed vs baseline (0.50x)

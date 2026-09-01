@@ -29,16 +29,16 @@ GPT2 124M，`--batch_size 4 --sequence_length 64 --num_iteration 10`
 
 ### 2.2 kernel 级热点（内置 profiler，Step_8 device 时间）
 
-| kernel | 次数/步 | device 总计 | 占比 | 分析 |
-|---|---:|---:|---:|---|
-| LinearBackwardWeight | 49 | 10.2 ms | 11.7% | cuBLAS GEMM，空间小 |
-| Cast | 123 | 10.0 ms | 11.4% | autocast 无缓存：每步重 cast 全部 FP32 权重（含 lm_head 单次 ~2.9ms）+ kFP32Ops 输入 cast + GEMM 梯度 FP32 输出的回 cast |
-| AccumulateGrad | 221 | 8.7 ms | 9.9% | 逐元素未向量化；SGD 每参数一次 launch |
-| MulForward | 12 | 7.2 ms | 8.2% | GELU 链被 Pow 的 FP32 规则拖成 FP32 多 pass |
-| EmbeddingBackward | 2 | 4.3 ms | 5.0% | 仅 1 个 block / 256 线程，每线程 768 次串行 atomicAdd |
-| SliceForward/Backward | 84 | 5.3 ms | 6.1% | 每次调用 cudaMallocAsync+多次 memcpy 传 strides；逐元素 int64 div/mod |
-| TransposeForward/Backward | 120 | 5.6 ms | 6.5% | 同上；转置写不合并 |
-| CrossEntropyBackward | 1 | 2.1 ms | 2.4% | 三遍读 logits，~49GB/s |
+| kernel                    | 次数/步 | device 总计 |  占比 | 分析                                                                                                                     |
+|---------------------------|--------:|------------:|------:|--------------------------------------------------------------------------------------------------------------------------|
+| LinearBackwardWeight      |      49 |     10.2 ms | 11.7% | cuBLAS GEMM，空间小                                                                                                      |
+| Cast                      |     123 |     10.0 ms | 11.4% | autocast 无缓存：每步重 cast 全部 FP32 权重（含 lm_head 单次 ~2.9ms）+ kFP32Ops 输入 cast + GEMM 梯度 FP32 输出的回 cast |
+| AccumulateGrad            |     221 |      8.7 ms |  9.9% | 逐元素未向量化；SGD 每参数一次 launch                                                                                    |
+| MulForward                |      12 |      7.2 ms |  8.2% | GELU 链被 Pow 的 FP32 规则拖成 FP32 多 pass                                                                              |
+| EmbeddingBackward         |       2 |      4.3 ms |  5.0% | 仅 1 个 block / 256 线程，每线程 768 次串行 atomicAdd                                                                    |
+| SliceForward/Backward     |      84 |      5.3 ms |  6.1% | 每次调用 cudaMallocAsync+多次 memcpy 传 strides；逐元素 int64 div/mod                                                    |
+| TransposeForward/Backward |     120 |      5.6 ms |  6.5% | 同上；转置写不合并                                                                                                       |
+| CrossEntropyBackward      |       1 |      2.1 ms |  2.4% | 三遍读 logits，~49GB/s                                                                                                   |
 
 ### 2.3 BinaryBackward 微基准（对 PyTorch）
 
@@ -50,14 +50,14 @@ PyTorch 对照 `bench/torch_binary_backward_bench.py`（torch 2.11.0+cu128）。
 > 下表"基线"列为原始测量，优化后数字在 pin 住 mempool threshold 后测得，
 > 反映 kernel 真实水平。该 mempool 问题本身也影响真实训练，见 3.2。
 
-| 用例 | 基线 | PyTorch | 差距 |
-|---|---:|---:|---:|
-| mul bwd bf16 无广播 [65536,768] | 6678 µs | 2330 µs | 2.9× |
-| mul bwd bf16 行广播 b=[768] | 22349 µs | 2276 µs | 9.8× |
+| 用例                                        |     基线 | PyTorch |  差距 |
+|---------------------------------------------|---------:|--------:|------:|
+| mul bwd bf16 无广播 [65536,768]             |  6678 µs | 2330 µs |  2.9× |
+| mul bwd bf16 行广播 b=[768]                 | 22349 µs | 2276 µs |  9.8× |
 | mul bwd bf16 行广播 b=[3072]（[8192,3072]） | 40468 µs | 1134 µs | 35.7× |
-| mul bwd bf16 列广播 b=[8192,1] | 3391 µs | — | — |
-| mul bwd fp32 无广播 [65536,768] | 13352 µs | 4766 µs | 2.8× |
-| mul bwd fp32 行广播 [65536,768] | 9136 µs | 4273 µs | 2.1× |
+| mul bwd bf16 列广播 b=[8192,1]              |  3391 µs |       — |     — |
+| mul bwd fp32 无广播 [65536,768]             | 13352 µs | 4766 µs |  2.8× |
+| mul bwd fp32 行广播 [65536,768]             |  9136 µs | 4273 µs |  2.1× |
 
 诊断：BF16 行广播走 TwoPassHist——grid = ceil(numel/256)（[65536,768]
 即 196608 个 block），每 block 维护 K 桶共享直方图并整体写入
@@ -81,15 +81,15 @@ PyTorch 对照 `bench/torch_binary_backward_bench.py`（torch 2.11.0+cu128）。
 
 结果（bench，两次运行稳定值，正确性检查 40/40 PASS 误差为 0）：
 
-| 用例 | 基线 | 优化后 | PyTorch | 结论 |
-|---|---:|---:|---:|---|
-| mul bf16 无广播 [65536,768] | 6678 µs | **1413 µs（356GB/s）** | 2330 µs | 1.6× 于 PyTorch |
-| mul bf16 行广播 b=[768] | 22349 µs | **1133 µs（444GB/s）** | 2276 µs | 2.0× 于 PyTorch |
-| mul bf16 行广播 b=[3072] | 40468 µs | **598 µs（421GB/s）** | 1134 µs | 1.9× 于 PyTorch |
-| mul bf16 列广播 [8192,3072] | 3385 µs | **581 µs** | — | 5.8× |
-| add bf16 行广播 [8192,3072] | 40826 µs | **467 µs** | — | 87× |
-| mul fp32 无广播 [65536,768] | 13352 µs | **2707 µs（372GB/s）** | 4766 µs | 1.8× 于 PyTorch |
-| mul fp32 行广播 [65536,768] | 9136 µs | **2224 µs（450GB/s）** | 4273 µs | 1.9× 于 PyTorch |
+| 用例                        | PyTorch |     基线 |                 优化后 | 结论            |
+|-----------------------------|--------:|---------:|-----------------------:|-----------------|
+| mul bf16 无广播 [65536,768] | 2330 µs |  6678 µs | **1413 µs（356GB/s）** | 1.6× 于 PyTorch |
+| mul bf16 行广播 b=[768]     | 2276 µs | 22349 µs | **1133 µs（444GB/s）** | 2.0× 于 PyTorch |
+| mul bf16 行广播 b=[3072]    | 1134 µs | 40468 µs |  **598 µs（421GB/s）** | 1.9× 于 PyTorch |
+| mul bf16 列广播 [8192,3072] |       — |  3385 µs |             **581 µs** | 5.8×            |
+| add bf16 行广播 [8192,3072] |       — | 40826 µs |             **467 µs** | 87×             |
+| mul fp32 无广播 [65536,768] | 4766 µs | 13352 µs | **2707 µs（372GB/s）** | 1.8× 于 PyTorch |
+| mul fp32 行广播 [65536,768] | 4273 µs |  9136 µs | **2224 µs（450GB/s）** | 1.9× 于 PyTorch |
 
 FP32 全面优于基线，无回退。14 种形状 × mul/add × bf16/fp32 的随机数据
 模糊测试全部通过。

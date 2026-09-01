@@ -1,0 +1,6 @@
+# Copy to .verify_env (gitignored) and fill in the rented-server credentials,
+# then:  set -a; source .verify_env; set +a
+export VERIFY_HOST=39.145.28.59
+export VERIFY_PORT=32222
+export VERIFY_USER='root+vm-xxxxxxxxxxxxxxxx'
+export VERIFY_PASS='changeme'

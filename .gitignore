@@ -45,3 +45,9 @@
 
 # Course assignment documents (bootcamp PDFs); reference material, not code.
 /doc/
+
+# BF16 verification tooling: local venv, server credentials, regenerable export
+/.venv-verify/
+/projects/bf16_kernel_opt/.verify_env
+/projects/bf16_kernel_opt/__pycache__/
+/projects/bf16_kernel_opt/infinitrain_export.tar.gz
